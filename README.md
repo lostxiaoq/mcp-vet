@@ -6,7 +6,9 @@
 
 **`go vet` for MCP servers — catch broken tool schemas, provider incompatibilities, missing safety annotations, and context bloat before users hit HTTP 400 at runtime.**
 
-`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library that inspects any Model Context Protocol (MCP) server — either offline from a saved `tools/list` JSON snapshot or live by spawning a stdio MCP server — and checks every tool against **Anthropic Claude, OpenAI GPT, and Google Gemini** compatibility rules (`MV001`–`MV012`).
+![mcp-vet terminal demo](assets/demo.svg)
+
+`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), or over Streamable HTTP / SSE (`probe-url`) — and checks every tool against **Anthropic Claude, OpenAI GPT, and Google Gemini** compatibility rules (`MV001`–`MV012`), plus breaking-change schema diffs (`diff`).
 
 ## Why?
 
@@ -29,6 +31,12 @@ npx mcp-vet check examples/sample-tools.json
 npx mcp-vet probe -- node ./dist/server.js
 npx mcp-vet probe -- python3 -m my_mcp_server
 
+# Probe a remote Streamable HTTP / SSE MCP server (supports custom headers; never logged)
+npx mcp-vet probe-url https://mcp.example.com/mcp --header "Authorization: Bearer $TOKEN"
+
+# Detect breaking tool-schema changes & token deltas between two snapshots (great for PR CI)
+npx mcp-vet diff main-tools.json pr-tools.json --format markdown --fail-on-breaking
+
 # Output JSON, GitHub PR Markdown, or SARIF 2.1.0 (for GitHub Code Scanning)
 npx mcp-vet check tools.json --format markdown
 npx mcp-vet check tools.json --format sarif > mcp-vet.sarif
@@ -42,7 +50,7 @@ npx mcp-vet explain MV004
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/mcp-vet@v0.1.0
+- uses: lostxiaoq/mcp-vet@v0.2.0
   with:
     file: examples/sample-tools.json
     max-tools: 25

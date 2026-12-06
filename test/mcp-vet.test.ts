@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
+  diffToolSchemas,
   extractToolsFromPayload,
+  probeHttpMcpServer,
   probeStdioMcpServer,
+  renderDiffMarkdown,
+  renderDiffTerminal,
   renderMarkdown,
   renderSarif,
   renderTerminal,
+  sanitizeUrlForDisplay,
   vetTools,
 } from "../src/index.js";
 import type { McpToolDefinition } from "../src/index.js";
@@ -200,6 +207,153 @@ rl.on("line", (line) => {
       assert.equal(report.providers.claude.compatible, true);
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("detects breaking and non-breaking changes with token deltas in diffToolSchemas", () => {
+    const before: McpToolDefinition[] = [
+      {
+        name: "search_docs",
+        description: "Search documentation snippets.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "Search query." },
+            format: { type: "string", enum: ["markdown", "json"], description: "Output format." },
+            limit: { type: ["integer", "string"], description: "Max results." },
+            legacy_flag: { type: "boolean", description: "Old flag." },
+          },
+          required: ["query"],
+        },
+      },
+      {
+        name: "old_tool",
+        description: "Deprecated tool to remove.",
+        inputSchema: { type: "object", properties: {} },
+      },
+    ];
+
+    const after: McpToolDefinition[] = [
+      {
+        name: "search_docs",
+        description: "Search indexed documentation snippets.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "Search query." },
+            format: { type: "string", enum: ["json"], description: "Output format." }, // removed enum value -> breaking
+            limit: { type: "integer", description: "Max results." }, // narrowed union -> breaking
+            tenant: { type: "string", description: "Tenant ID." }, // new required -> breaking
+            cursor: { type: "string", description: "Pagination cursor." }, // new optional -> non-breaking
+          },
+          required: ["query", "format", "tenant"], // format promoted to required -> breaking
+        },
+      },
+      {
+        name: "list_libraries",
+        description: "List indexed libraries.",
+        inputSchema: { type: "object", properties: {} },
+      },
+    ];
+
+    const diff = diffToolSchemas(before, after, { beforeSource: "v1.json", afterSource: "v2.json" });
+    assert.equal(diff.hasBreakingChanges, true);
+    assert.deepEqual(diff.removedTools, ["old_tool"]);
+    assert.deepEqual(diff.addedTools, ["list_libraries"]);
+    // Removed tool + removed param + new required param + optional->required + narrowed type + removed enum = 6 breaking
+    assert.equal(diff.breakingCount, 6);
+    assert.ok(renderDiffTerminal(diff).includes("BREAKING CHANGES DETECTED"));
+    assert.ok(renderDiffMarkdown(diff).includes("## mcp-vet Schema Diff"));
+  });
+
+  it("probes Streamable HTTP MCP endpoints (both JSON and SSE) with session tracking and URL redaction", async () => {
+    let sawSessionId = false;
+    let sawAuthHeader = false;
+    let mode: "json" | "sse" = "json";
+
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        if (req.headers.authorization === "Bearer secret-test-token") {
+          sawAuthHeader = true;
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          id?: number;
+          method: string;
+        };
+        if (body.method === "initialize") {
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "mcp-session-id": "sess-42",
+          });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { protocolVersion: "2025-03-26", capabilities: { tools: {} } },
+            }),
+          );
+          return;
+        }
+        if (body.method === "notifications/initialized") {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
+        if (body.method === "tools/list") {
+          if (req.headers["mcp-session-id"] === "sess-42") {
+            sawSessionId = true;
+          }
+          const payload = JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              tools: [
+                {
+                  name: "ping_remote",
+                  description: "Check remote MCP server availability and latency.",
+                  inputSchema: { type: "object", properties: {} },
+                  annotations: { readOnlyHint: true },
+                },
+              ],
+            },
+          });
+          if (mode === "sse") {
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.end(`event: message\ndata: ${payload}\n\n`);
+          } else {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(payload);
+          }
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const endpoint = `http://127.0.0.1:${port}/mcp`;
+
+    try {
+      const jsonTools = await probeHttpMcpServer(endpoint, {
+        headers: { Authorization: "Bearer secret-test-token" },
+      });
+      assert.equal(jsonTools.length, 1);
+      assert.equal(jsonTools[0]?.name, "ping_remote");
+      assert.equal(sawSessionId, true);
+      assert.equal(sawAuthHeader, true);
+
+      mode = "sse";
+      const sseTools = await probeHttpMcpServer(endpoint);
+      assert.equal(sseTools.length, 1);
+      assert.equal(sseTools[0]?.name, "ping_remote");
+
+      assert.equal(
+        sanitizeUrlForDisplay("https://user:pass@mcp.example.com/v1/mcp?token=secret123#frag"),
+        "https://mcp.example.com/v1/mcp",
+      );
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

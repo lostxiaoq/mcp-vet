@@ -1,17 +1,30 @@
 #!/usr/bin/env node
-import { loadToolsFromFile, probeStdioMcpServer } from "./probe.js";
+import {
+  diffToolSchemas,
+  renderDiffJson,
+  renderDiffMarkdown,
+  renderDiffTerminal,
+} from "./diff.js";
+import {
+  loadToolsFromFile,
+  probeHttpMcpServer,
+  probeStdioMcpServer,
+  sanitizeUrlForDisplay,
+} from "./probe.js";
 import { renderJson, renderMarkdown, renderSarif, renderTerminal } from "./render.js";
 import { renderRuleDetail, renderRulesTable } from "./rules.js";
 import type { VetOptions, VetReport } from "./types.js";
 import { vetTools } from "./vet.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 
 const HELP = `mcp-vet v${VERSION} — Static & live linter for MCP server tool schemas
 
 Usage:
   mcp-vet check <tools.json> [options]        Vet a saved tools/list JSON file
   mcp-vet probe [options] -- <cmd> [args...]  Spawn a stdio MCP server and vet live tools/list
+  mcp-vet probe-url <url> [options]           Probe a Streamable HTTP / SSE MCP endpoint
+  mcp-vet diff <before.json> <after.json>     Detect breaking tool-schema changes & token deltas
   mcp-vet explain [CODE]                      List all rules (MV001–MV012) or explain one code
 
 Options:
@@ -20,7 +33,9 @@ Options:
   --max-tokens <n>                            Max total schema tokens before MV012 (default: 8000)
   --ignore-rule <CODE>                        Suppress a rule code (repeatable)
   --fail-on-warning                           Exit 1 on warnings in addition to errors
-  --timeout <ms>                              Timeout for live stdio probe in ms (default: 10000)
+  --fail-on-breaking                          For \`diff\`: exit 1 if breaking schema changes exist
+  --header <Name: Value>                      For \`probe-url\`: custom HTTP header (repeatable, never logged)
+  --timeout <ms>                              Timeout for live probes in ms (default: 10000)
   --top <n>                                   Max tools to list in summary (default: 10)
   -v, --version                               Print version
   -h, --help                                  Show help
@@ -34,7 +49,9 @@ interface ParsedCliArgs {
   maxTools?: number;
   maxTokens?: number;
   ignoreRules: string[];
+  headers: Record<string, string>;
   failOnWarning: boolean;
+  failOnBreaking: boolean;
   timeoutMs: number;
   top: number;
   help: boolean;
@@ -52,7 +69,9 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     probeCmd,
     format: "terminal",
     ignoreRules: [],
+    headers: {},
     failOnWarning: false,
+    failOnBreaking: false,
     timeoutMs: 10_000,
     top: 10,
     help: false,
@@ -68,6 +87,8 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       result.version = true;
     } else if (arg === "--fail-on-warning") {
       result.failOnWarning = true;
+    } else if (arg === "--fail-on-breaking") {
+      result.failOnBreaking = true;
     } else if (arg === "--format") {
       const next = mainArgs[++i];
       if (next !== "terminal" && next !== "json" && next !== "markdown" && next !== "sarif") {
@@ -85,6 +106,16 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     } else if (arg === "--ignore-rule") {
       const code = mainArgs[++i];
       if (code) result.ignoreRules.push(code);
+    } else if (arg === "--header") {
+      const raw = mainArgs[++i];
+      if (!raw || !raw.includes(":")) {
+        throw new Error(`Invalid --header (expected "Name: Value")`);
+      }
+      const sep = raw.indexOf(":");
+      const name = raw.slice(0, sep).trim();
+      const val = raw.slice(sep + 1).trim();
+      if (!name) throw new Error(`Invalid --header name`);
+      result.headers[name] = val;
     } else if (arg.startsWith("-")) {
       throw new Error(`Unknown flag: ${arg}`);
     } else if (!result.command) {
@@ -143,6 +174,30 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     return 0;
   }
 
+  if (parsed.command === "diff") {
+    const [beforePath, afterPath] = parsed.positionals;
+    if (!beforePath || !afterPath) {
+      process.stderr.write("Usage: mcp-vet diff <before.json> <after.json> [--format terminal|json|markdown] [--fail-on-breaking]\n");
+      return 2;
+    }
+    const [beforeTools, afterTools] = await Promise.all([
+      loadToolsFromFile(beforePath),
+      loadToolsFromFile(afterPath),
+    ]);
+    const diff = diffToolSchemas(beforeTools, afterTools, {
+      beforeSource: beforePath,
+      afterSource: afterPath,
+    });
+    const out =
+      parsed.format === "json"
+        ? renderDiffJson(diff)
+        : parsed.format === "markdown"
+          ? renderDiffMarkdown(diff)
+          : renderDiffTerminal(diff);
+    process.stdout.write(`${out}\n`);
+    return parsed.failOnBreaking && diff.hasBreakingChanges ? 1 : 0;
+  }
+
   const vetOpts: VetOptions = {
     maxTools: parsed.maxTools,
     maxTotalTokens: parsed.maxTokens,
@@ -167,6 +222,17 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     }
     const tools = await probeStdioMcpServer(cmd, cmdArgs, parsed.timeoutMs);
     report = vetTools(tools, { ...vetOpts, source: `stdio:${cmd}` });
+  } else if (parsed.command === "probe-url") {
+    const url = parsed.positionals[0];
+    if (!url) {
+      process.stderr.write("Usage: mcp-vet probe-url <url> [--header \"Authorization: Bearer ...\"] [options]\n");
+      return 2;
+    }
+    const tools = await probeHttpMcpServer(url, {
+      headers: parsed.headers,
+      timeoutMs: parsed.timeoutMs,
+    });
+    report = vetTools(tools, { ...vetOpts, source: sanitizeUrlForDisplay(url) });
   } else {
     process.stderr.write(`Unknown command: ${parsed.command}\nRun \`mcp-vet --help\` for usage.\n`);
     return 2;

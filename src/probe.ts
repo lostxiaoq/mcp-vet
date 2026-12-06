@@ -189,8 +189,133 @@ export async function probeStdioMcpServer(
       params: {
         protocolVersion: "2024-11-05",
         capabilities: {},
-        clientInfo: { name: "mcp-vet", version: "0.1.0" },
+        clientInfo: { name: "mcp-vet", version: "0.2.0" },
       },
     });
   });
+}
+
+/** Redact credentials and query tokens from a remote MCP URL before display/logging. */
+export function sanitizeUrlForDisplay(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.username = "";
+    parsed.password = "";
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return "<invalid-url>";
+  }
+}
+
+function parseRpcHttpBody(contentType: string, bodyText: string, expectedId: number): unknown {
+  if (contentType.toLowerCase().includes("text/event-stream")) {
+    let lastMatch: unknown;
+    for (const rawLine of bodyText.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        const parsed = JSON.parse(payload) as Record<string, unknown>;
+        if (parsed.id === expectedId) return parsed;
+        lastMatch = parsed;
+      } catch {
+        // ignore non-JSON SSE keepalives
+      }
+    }
+    if (lastMatch !== undefined) return lastMatch;
+    throw new Error("SSE stream ended without a JSON-RPC response payload.");
+  }
+  return JSON.parse(bodyText);
+}
+
+/**
+ * Probe a remote Streamable HTTP MCP server (`initialize` -> `notifications/initialized` -> `tools/list`).
+ * Supports both `application/json` and `text/event-stream` (SSE) responses, plus `mcp-session-id` tracking.
+ * Custom headers (such as Authorization) are never logged or returned in reports.
+ */
+export async function probeHttpMcpServer(
+  url: string,
+  options: { headers?: Record<string, string>; timeoutMs?: number } = {},
+): Promise<McpToolDefinition[]> {
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref();
+
+  const baseHeaders: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    ...options.headers,
+  };
+
+  try {
+    const initResp = await fetch(url, {
+      method: "POST",
+      headers: baseHeaders,
+      signal: controller.signal,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "mcp-vet", version: "0.2.0" },
+        },
+      }),
+    });
+
+    if (!initResp.ok) {
+      throw new Error(`HTTP ${initResp.status} during MCP initialize at ${sanitizeUrlForDisplay(url)}`);
+    }
+
+    const sessionId = initResp.headers.get("mcp-session-id");
+    const initText = await initResp.text();
+    if (initText.trim()) {
+      const initPayload = parseRpcHttpBody(initResp.headers.get("content-type") ?? "", initText, 1);
+      if (typeof initPayload === "object" && initPayload !== null && "error" in initPayload) {
+        throw new Error(`MCP initialize error: ${JSON.stringify((initPayload as Record<string, unknown>).error)}`);
+      }
+    }
+
+    const sessionHeaders: Record<string, string> = sessionId
+      ? { ...baseHeaders, "mcp-session-id": sessionId }
+      : baseHeaders;
+
+    // Best-effort initialized notification (some servers return 202/204)
+    await fetch(url, {
+      method: "POST",
+      headers: sessionHeaders,
+      signal: controller.signal,
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    }).catch(() => {});
+
+    const listResp = await fetch(url, {
+      method: "POST",
+      headers: sessionHeaders,
+      signal: controller.signal,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    });
+
+    if (!listResp.ok) {
+      throw new Error(`HTTP ${listResp.status} during MCP tools/list at ${sanitizeUrlForDisplay(url)}`);
+    }
+
+    const listText = await listResp.text();
+    const listPayload = parseRpcHttpBody(listResp.headers.get("content-type") ?? "", listText, 2);
+    if (typeof listPayload === "object" && listPayload !== null && "error" in listPayload) {
+      throw new Error(`MCP tools/list error: ${JSON.stringify((listPayload as Record<string, unknown>).error)}`);
+    }
+    return extractToolsFromPayload(listPayload);
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(`HTTP MCP probe timed out after ${timeoutMs}ms at ${sanitizeUrlForDisplay(url)}`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }

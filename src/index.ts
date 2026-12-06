@@ -1,4 +1,17 @@
-export { extractToolsFromPayload, loadToolsFromFile, probeStdioMcpServer } from "./probe.js";
+export {
+  diffToolSchemas,
+  renderDiffJson,
+  renderDiffMarkdown,
+  renderDiffTerminal,
+} from "./diff.js";
+export type { SchemaChange, SchemaDiffReport } from "./diff.js";
+export {
+  extractToolsFromPayload,
+  loadToolsFromFile,
+  probeHttpMcpServer,
+  probeStdioMcpServer,
+  sanitizeUrlForDisplay,
+} from "./probe.js";
 export { renderJson, renderMarkdown, renderSarif, renderTerminal } from "./render.js";
 export { RULE_CATALOG, RULES_BY_CODE, renderRuleDetail, renderRulesTable } from "./rules.js";
 export type { RuleSpec } from "./rules.js";
