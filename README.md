@@ -117,6 +117,10 @@ npm test
 npm run build
 ```
 
+## Companion Tool
+
+- **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** — Zero-dependency Python CLI & GitHub Action that audits hidden startup token overhead across `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc` rules, Agent Skills, and MCP configs (`CD001`–`CD010`).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
