@@ -85,7 +85,7 @@ function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
   return union === 0 ? 0 : intersection / union;
 }
 
-function inspectNestedArrays(
+function inspectNestedSchemas(
   toolName: string,
   propPath: string,
   schema: Record<string, unknown>,
@@ -109,14 +109,55 @@ function inspectNestedArrays(
         providers: ["openai", "gemini"],
       });
     } else if (isPlainObject(schema.items)) {
-      inspectNestedArrays(toolName, `${propPath}[]`, schema.items, findings);
+      inspectNestedSchemas(toolName, `${propPath}[]`, schema.items, findings);
+    }
+  }
+
+  // MV014: Enum validity and Gemini string-only enum constraint
+  if (Array.isArray(schema.enum)) {
+    if (schema.enum.length === 0) {
+      findings.push({
+        code: "MV014",
+        severity: "error",
+        title: "Invalid or Gemini-incompatible enum schema",
+        message: `Tool \`${toolName}\` parameter \`${propPath}\` declares an empty \`enum: []\`.`,
+        suggestion: `Populate \`enum\` on \`${propPath}\` with valid allowed values or remove it.`,
+        tool: toolName,
+        property: propPath,
+        providers: ["claude", "openai", "gemini"],
+      });
+    } else if (
+      "type" in schema &&
+      schema.enum.some((val) => !matchesSchemaType(val, schema.type))
+    ) {
+      findings.push({
+        code: "MV014",
+        severity: "error",
+        title: "Invalid or Gemini-incompatible enum schema",
+        message: `Tool \`${toolName}\` parameter \`${propPath}\` has \`enum\` values that do not match type ${JSON.stringify(schema.type)}.`,
+        suggestion: `Align every value in \`enum\` on \`${propPath}\` with declared type ${JSON.stringify(schema.type)}.`,
+        tool: toolName,
+        property: propPath,
+        providers: ["claude", "openai", "gemini"],
+      });
+    } else if (schema.enum.some((val) => typeof val !== "string")) {
+      findings.push({
+        code: "MV014",
+        severity: "error",
+        title: "Invalid or Gemini-incompatible enum schema",
+        message: `Tool \`${toolName}\` parameter \`${propPath}\` uses non-string \`enum\` values, which Google Gemini FunctionDeclaration rejects.`,
+        suggestion: `Use string values in \`enum\` (or document numeric constraints in \`description\`/\`minimum\`/\`maximum\`) for full Gemini compatibility.`,
+        tool: toolName,
+        property: propPath,
+        providers: ["gemini"],
+      });
     }
   }
 
   if (isPlainObject(schema.properties)) {
     for (const [childKey, childSchema] of Object.entries(schema.properties)) {
       if (isPlainObject(childSchema)) {
-        inspectNestedArrays(toolName, `${propPath}.${childKey}`, childSchema, findings);
+        inspectNestedSchemas(toolName, `${propPath}.${childKey}`, childSchema, findings);
       }
     }
   }
@@ -146,9 +187,25 @@ export function vetTools(tools: readonly McpToolDefinition[], options: VetOption
   const findings: Finding[] = [];
   const metrics: ToolMetrics[] = [];
   const descTokensByTool: Array<{ name: string; tokens: Set<string> }> = [];
+  const seenToolNames = new Map<string, number>();
 
   for (const tool of tools) {
     const name = typeof tool.name === "string" ? tool.name : "";
+    if (name) {
+      const count = (seenToolNames.get(name) ?? 0) + 1;
+      seenToolNames.set(name, count);
+      if (count === 2) {
+        findings.push({
+          code: "MV013",
+          severity: "error",
+          title: "Duplicate tool name in tools/list",
+          message: `Tool name \`${name}\` is registered more than once in tools/list.`,
+          suggestion: `Deduplicate or rename \`${name}\` so every tool has a unique identifier.`,
+          tool: name,
+          providers: ["claude", "openai", "gemini"],
+        });
+      }
+    }
     const description = typeof tool.description === "string" ? tool.description.trim() : "";
     const schema = isPlainObject(tool.inputSchema) ? tool.inputSchema : undefined;
     const properties = schema && isPlainObject(schema.properties) ? schema.properties : undefined;
@@ -229,13 +286,13 @@ export function vetTools(tools: readonly McpToolDefinition[], options: VetOption
       }
     }
 
-    // Property-level checks: MV004, MV008, MV010
+    // Property-level checks: MV004, MV008, MV010, MV014
     if (properties) {
       for (const [propName, rawPropSchema] of Object.entries(properties)) {
         if (!isPlainObject(rawPropSchema)) continue;
 
-        // MV004: Recursive array items check
-        inspectNestedArrays(name, propName, rawPropSchema, findings);
+        // MV004 & MV014: Recursive array items and enum checks
+        inspectNestedSchemas(name, propName, rawPropSchema, findings);
 
         // MV008: Missing parameter description
         const propDesc =

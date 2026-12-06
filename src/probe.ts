@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { McpToolDefinition } from "./types.js";
 
 /**
@@ -34,6 +35,19 @@ export async function loadToolsFromFile(filePath: string): Promise<McpToolDefini
   const raw = await readFile(filePath, "utf8");
   const parsed: unknown = JSON.parse(raw);
   return extractToolsFromPayload(parsed);
+}
+
+/**
+ * Save MCP tool definitions to a canonical deterministic JSON snapshot
+ * (`{ tools: [...] }` sorted by tool name) suitable for git tracking & `mcp-vet diff`.
+ */
+export async function saveToolsSnapshot(
+  filePath: string,
+  tools: readonly McpToolDefinition[],
+): Promise<void> {
+  const sorted = [...tools].sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""));
+  await mkdir(dirname(filePath), { recursive: true });
+  await writeFile(filePath, `${JSON.stringify({ tools: sorted }, null, 2)}\n`, "utf8");
 }
 
 /**
@@ -189,7 +203,7 @@ export async function probeStdioMcpServer(
       params: {
         protocolVersion: "2024-11-05",
         capabilities: {},
-        clientInfo: { name: "mcp-vet", version: "0.3.0" },
+        clientInfo: { name: "mcp-vet", version: "0.4.0" },
       },
     });
   });
@@ -263,7 +277,7 @@ export async function probeHttpMcpServer(
         params: {
           protocolVersion: "2025-03-26",
           capabilities: {},
-          clientInfo: { name: "mcp-vet", version: "0.3.0" },
+          clientInfo: { name: "mcp-vet", version: "0.4.0" },
         },
       }),
     });

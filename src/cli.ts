@@ -13,13 +13,36 @@ import {
   probeHttpMcpServer,
   probeStdioMcpServer,
   sanitizeUrlForDisplay,
+  saveToolsSnapshot,
 } from "./probe.js";
 import { renderJson, renderMarkdown, renderSarif, renderTerminal } from "./render.js";
 import { renderRuleDetail, renderRulesTable } from "./rules.js";
 import type { VetOptions, VetReport } from "./types.js";
 import { vetTools } from "./vet.js";
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
+
+const CI_WORKFLOW_SNIPPET = `name: MCP Schema Vet
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "tools.json"
+      - ".mcp-vet.json"
+
+jobs:
+  mcp-vet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lostxiaoq/mcp-vet@v${VERSION}
+        with:
+          file: tools.json
+          max-tools: 25
+          max-tokens: 8000
+          fail-on-warning: "false"
+`;
 
 const HELP = `mcp-vet v${VERSION} — Static & live linter for MCP server tool schemas
 
@@ -29,7 +52,8 @@ Usage:
   mcp-vet probe-url <url> [options]           Probe a Streamable HTTP / SSE MCP endpoint
   mcp-vet diff <before.json> <after.json>     Detect breaking tool-schema changes & token deltas
   mcp-vet badge <tools.json> [options]        Generate a shields.io JSON or standalone SVG badge
-  mcp-vet explain [CODE]                      List all rules (MV001–MV012) or explain one code
+  mcp-vet explain [CODE]                      List all rules (MV001–MV014) or explain one code
+  mcp-vet init-ci                             Print a ready-to-use GitHub Actions workflow snippet
 
 Options:
   --format <terminal|json|markdown|sarif|svg> Output format (default: terminal; badge defaults to json)
@@ -39,6 +63,7 @@ Options:
   --fail-on-warning                           Exit 1 on warnings in addition to errors
   --fail-on-breaking                          For \`diff\`: exit 1 if breaking schema changes exist
   --header <Name: Value>                      For \`probe-url\`: custom HTTP header (repeatable, never logged)
+  --save <FILE>                               For \`probe\` / \`probe-url\`: save canonical tools/list snapshot JSON
   --label <TEXT>                              For \`badge\`: left badge label (default: mcp-vet)
   --output <FILE>                             For \`badge\`: write badge payload to a file
   --no-config                                 Ignore .mcp-vet.json and package.json "mcp-vet" defaults
@@ -61,6 +86,7 @@ interface ParsedCliArgs {
   headers: Record<string, string>;
   label: string;
   output?: string;
+  save?: string;
   noConfig: boolean;
   failOnWarning: boolean;
   failOnBreaking: boolean;
@@ -132,6 +158,10 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       const val = mainArgs[++i];
       if (!val) throw new Error("Missing value for --output");
       result.output = val;
+    } else if (arg === "--save") {
+      const val = mainArgs[++i];
+      if (!val) throw new Error("Missing value for --save");
+      result.save = val;
     } else if (arg === "--ignore-rule") {
       const code = mainArgs[++i];
       if (code) result.ignoreRules.push(code);
@@ -185,6 +215,11 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   }
   if (parsed.help || !parsed.command) {
     process.stdout.write(HELP);
+    return 0;
+  }
+
+  if (parsed.command === "init-ci") {
+    process.stdout.write(CI_WORKFLOW_SNIPPET);
     return 0;
   }
 
@@ -283,6 +318,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       return 2;
     }
     const tools = await probeStdioMcpServer(cmd, cmdArgs, parsed.timeoutMs);
+    if (parsed.save) {
+      await saveToolsSnapshot(parsed.save, tools);
+    }
     report = vetTools(tools, { ...vetOpts, source: `stdio:${cmd}` });
   } else if (parsed.command === "probe-url") {
     const url = parsed.positionals[0];
@@ -294,6 +332,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       headers: parsed.headers,
       timeoutMs: parsed.timeoutMs,
     });
+    if (parsed.save) {
+      await saveToolsSnapshot(parsed.save, tools);
+    }
     report = vetTools(tools, { ...vetOpts, source: sanitizeUrlForDisplay(url) });
   } else {
     process.stderr.write(`Unknown command: ${parsed.command}\nRun \`mcp-vet --help\` for usage.\n`);

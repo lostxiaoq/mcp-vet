@@ -105,7 +105,23 @@ export const RULE_CATALOG: readonly RuleSpec[] = [
     title: "Excessive server tool surface or schema token budget",
     summary: "Server exposes too many tools (> 25) or consumes too many startup tokens (> 8,000).",
     providers: ["claude", "openai", "gemini"],
-    remediation: "Consolidate overlapping tools or expose an allowlist / toolset filter (e.g. read-only vs full mode).",
+    remediation: "Consolidate tools or expose an allowlist / toolset filter (e.g. read-only vs full mode).",
+  },
+  {
+    code: "MV013",
+    defaultSeverity: "error",
+    title: "Duplicate tool name in tools/list",
+    summary: "Two or more tools register the exact same `name`, causing HTTP 400 rejections across LLM APIs.",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Give every exported MCP tool a globally unique name within the server.",
+  },
+  {
+    code: "MV014",
+    defaultSeverity: "error",
+    title: "Invalid or Gemini-incompatible enum schema",
+    summary: "An `enum` array is empty, mismatches declared `type`, or uses non-string values rejected by Gemini.",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Ensure `enum` is non-empty, matches `type`, and uses string values when targeting Google Gemini.",
   },
 ] as const;
 

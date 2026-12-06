@@ -14,6 +14,7 @@ export {
   probeHttpMcpServer,
   probeStdioMcpServer,
   sanitizeUrlForDisplay,
+  saveToolsSnapshot,
 } from "./probe.js";
 export { renderJson, renderMarkdown, renderSarif, renderTerminal } from "./render.js";
 export { RULE_CATALOG, RULES_BY_CODE, renderRuleDetail, renderRulesTable } from "./rules.js";

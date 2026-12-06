@@ -2,6 +2,14 @@
 
 All notable changes to `mcp-vet` are documented in this file.
 
+## [0.4.0] - 2026-12-06
+
+### Added
+- **Duplicate Tool Name Check (`MV013`)**: Flags duplicate tool `name` entries in `tools/list` that trigger HTTP 400 rejections across Claude, OpenAI, and Gemini.
+- **Enum Validity & Gemini String-Enum Check (`MV014`)**: Catches empty `enum: []`, `enum` values mismatching declared `type`, and non-string `enum` values rejected by Google Gemini FunctionDeclaration.
+- **Live Snapshot Capture (`--save <FILE>` & `saveToolsSnapshot`)**: Save canonical name-sorted `tools/list` JSON snapshots directly from `mcp-vet probe` and `mcp-vet probe-url` for git tracking and `mcp-vet diff` CI gates.
+- **Workflow Generator (`mcp-vet init-ci`) & `CONTRIBUTING.md`**: Print a drop-in GitHub Actions workflow YAML snippet directly from the CLI.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added

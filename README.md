@@ -8,7 +8,7 @@
 
 ![mcp-vet terminal demo](assets/demo.svg)
 
-`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), or over Streamable HTTP / SSE (`probe-url`) — and checks every tool against **Anthropic Claude, OpenAI GPT, and Google Gemini** compatibility rules (`MV001`–`MV012`), plus breaking-change schema diffs (`diff`).
+`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), or over Streamable HTTP / SSE (`probe-url`) — and checks every tool against **Anthropic Claude, OpenAI GPT, and Google Gemini** compatibility rules (`MV001`–`MV014`), plus breaking-change schema diffs (`diff`).
 
 ## Why?
 
@@ -27,12 +27,12 @@ MCP servers frequently work in one client and mysteriously fail with HTTP 400 or
 # Vet a saved MCP tools/list JSON snapshot (accepts [...], {tools:[...]}, or JSON-RPC envelope)
 npx mcp-vet check examples/sample-tools.json
 
-# Spawn a live local stdio MCP server, run initialize + tools/list, and vet its schemas
+# Spawn a live local stdio MCP server, run initialize + tools/list, and optionally save a canonical snapshot
 npx mcp-vet probe -- node ./dist/server.js
-npx mcp-vet probe -- python3 -m my_mcp_server
+npx mcp-vet probe --save tools.snapshot.json -- python3 -m my_mcp_server
 
 # Probe a remote Streamable HTTP / SSE MCP server (supports custom headers; never logged)
-npx mcp-vet probe-url https://mcp.example.com/mcp --header "Authorization: Bearer $TOKEN"
+npx mcp-vet probe-url https://mcp.example.com/mcp --header "Authorization: Bearer $TOKEN" --save tools.snapshot.json
 
 # Detect breaking tool-schema changes & token deltas between two snapshots (great for PR CI)
 npx mcp-vet diff main-tools.json pr-tools.json --format markdown --fail-on-breaking
@@ -47,7 +47,10 @@ npx mcp-vet check tools.json --format sarif > mcp-vet.sarif
 
 # Inspect all diagnostic rules or get details for one rule code
 npx mcp-vet explain
-npx mcp-vet explain MV004
+npx mcp-vet explain MV014
+
+# Print a ready-to-use GitHub Actions workflow snippet
+npx mcp-vet init-ci
 ```
 
 ### Configuration (`.mcp-vet.json` or `package.json`)
@@ -67,7 +70,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/mcp-vet@v0.3.0
+- uses: lostxiaoq/mcp-vet@v0.4.0
   with:
     file: examples/sample-tools.json
     max-tools: 25
@@ -75,7 +78,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
     fail-on-warning: "false"
 ```
 
-## Diagnostic Rules (`MV001`–`MV012`)
+## Diagnostic Rules (`MV001`–`MV014`)
 
 | Code | Severity | Providers | What it catches |
 |---|---|---|---|
@@ -91,6 +94,8 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 | `MV010` | Warning | All | `default` value type mismatches declared JSON Schema `type` |
 | `MV011` | Warning | All | Two tools have highly overlapping descriptions (≥ 72% token Jaccard similarity) |
 | `MV012` | Warning / Error | All | Excessive server surface (> 25 tools or > 8,000 est. schema tokens) |
+| `MV013` | Error | Claude, OpenAI, Gemini | Duplicate tool `name` registered more than once in `tools/list` |
+| `MV014` | Error | All / Gemini | Empty `enum`, `enum` value type mismatch, or non-string `enum` (rejected by Gemini) |
 
 ## Library API
 

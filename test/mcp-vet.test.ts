@@ -19,6 +19,7 @@ import {
   renderSarif,
   renderTerminal,
   sanitizeUrlForDisplay,
+  saveToolsSnapshot,
   vetTools,
 } from "../src/index.js";
 import type { McpToolDefinition } from "../src/index.js";
@@ -431,5 +432,80 @@ rl.on("line", (line) => {
     ]);
     const failJson = JSON.parse(renderBadgeJson(failingReport)) as { message: string; color: string };
     assert.ok(failJson.message.includes("incompat"));
+  });
+
+  it("catches MV013 duplicate tool names and MV014 enum / Gemini non-string enum constraints", () => {
+    const tools: McpToolDefinition[] = [
+      {
+        name: "set_priority",
+        description: "Set task priority level for a tracked issue.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            level: {
+              type: "integer",
+              description: "Priority level from 1 to 3.",
+              enum: [1, 2, 3], // valid in Claude/OpenAI, rejected by Gemini -> MV014 (gemini)
+            },
+          },
+          required: ["level"],
+        },
+        annotations: { destructiveHint: false, readOnlyHint: false },
+      },
+    ];
+
+    const geminiReport = vetTools(tools);
+    assert.ok(geminiReport.findings.some((f) => f.code === "MV014"));
+    assert.equal(geminiReport.providers.claude.compatible, true);
+    assert.equal(geminiReport.providers.openai.compatible, true);
+    assert.equal(geminiReport.providers.gemini.compatible, false);
+
+    // Duplicate tool names (MV013) + empty enum & type-mismatched enum (MV014)
+    const dupAndBadEnums: McpToolDefinition[] = [
+      {
+        name: "search_logs",
+        description: "Search application logs with severity filtering.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            env: { type: "string", description: "Target environment.", enum: [] },
+            code: { type: "integer", description: "Status code.", enum: ["200"] },
+          },
+        },
+      },
+      {
+        name: "search_logs",
+        description: "Duplicate registration of search_logs tool.",
+        inputSchema: { type: "object", properties: {} },
+      },
+    ];
+    const dupReport = vetTools(dupAndBadEnums);
+    const mv013 = dupReport.findings.filter((f) => f.code === "MV013");
+    const mv014 = dupReport.findings.filter((f) => f.code === "MV014");
+    assert.equal(mv013.length, 1);
+    assert.equal(mv014.length, 2);
+    assert.equal(dupReport.providers.claude.compatible, false);
+    assert.equal(dupReport.providers.openai.compatible, false);
+    assert.equal(dupReport.providers.gemini.compatible, false);
+  });
+
+  it("saves canonical name-sorted snapshots via saveToolsSnapshot", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mcp-vet-snap-"));
+    try {
+      const snapPath = join(dir, "nested", "tools.snapshot.json");
+      await saveToolsSnapshot(snapPath, [
+        { name: "z_tool", description: "Last tool alphabetically." },
+        { name: "a_tool", description: "First tool alphabetically." },
+      ]);
+      const loaded = extractToolsFromPayload(
+        JSON.parse(await (await import("node:fs/promises")).readFile(snapPath, "utf8")),
+      );
+      assert.deepEqual(
+        loaded.map((t) => t.name),
+        ["a_tool", "z_tool"],
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

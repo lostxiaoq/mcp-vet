@@ -1,14 +1,14 @@
-# Contributing to mcp-vet
+# Contributing to `mcp-vet`
 
-Contributions are welcome — new provider compatibility rules, MCP transport support (HTTP/SSE), bug fixes, and documentation improvements.
+Thank you for helping make MCP tool schemas cleaner, safer, and portable across Claude, OpenAI, and Gemini!
 
 ## Design Principles
 
-1. **Zero runtime dependencies** — keep `dependencies` empty so `mcp-vet` stays instant and safe to run in CI.
-2. **Protocol & provider accuracy** — every error-level rule should reflect a real constraint enforced by the MCP specification or Claude/OpenAI/Gemini tool APIs.
-3. **Strict TypeScript** — `npm run typecheck`, `npm test`, and `npm run build` must all pass cleanly.
+1. **Zero runtime dependencies** — keep `dependencies` empty in `package.json`; rely on Node.js 20+ built-ins (`node:child_process`, `node:fs/promises`, `fetch`, `node:test`).
+2. **Secret-safe by default** — never log or include raw `--header` values, auth tokens, or URL query credentials in reports or errors.
+3. **High-signal rules** — every new rule (`MVxxx`) should catch a real provider rejection, protocol bug, or severe LLM ergonomics flaw with near-zero false positives.
 
-## Local Verification
+## Local Workflow
 
 ```bash
 npm install
@@ -16,3 +16,5 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+Please include focused unit tests in `test/mcp-vet.test.ts` (and update `src/rules.ts` if adding or changing a diagnostic rule).
