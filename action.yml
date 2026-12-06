@@ -1,0 +1,110 @@
+name: "mcp-vet"
+description: "Vet MCP server tool schemas for Claude, OpenAI & Gemini compatibility, LLM ergonomics, security annotations, and token budgets."
+author: "lostxiaoq"
+branding:
+  icon: "shield"
+  color: "purple"
+
+inputs:
+  file:
+    description: "Path to a saved MCP tools/list JSON file (mutually exclusive with command)."
+    required: false
+    default: ""
+  command:
+    description: "Shell command to spawn a live stdio MCP server (e.g. `node server.js`)."
+    required: false
+    default: ""
+  max-tools:
+    description: "Maximum allowed tools before triggering MV012."
+    required: false
+    default: "25"
+  max-tokens:
+    description: "Maximum allowed estimated schema tokens before triggering MV012."
+    required: false
+    default: "8000"
+  fail-on-warning:
+    description: "Fail the step when any warning-level finding exists."
+    required: false
+    default: "false"
+  write-summary:
+    description: "Append Markdown report to GITHUB_STEP_SUMMARY."
+    required: false
+    default: "true"
+
+outputs:
+  grade:
+    description: "Overall schema health grade (A-F)."
+    value: ${{ steps.vet.outputs.grade }}
+  score:
+    description: "Overall schema health score (0-100)."
+    value: ${{ steps.vet.outputs.score }}
+  tool-count:
+    description: "Number of vetted MCP tools."
+    value: ${{ steps.vet.outputs.tool_count }}
+  total-tokens:
+    description: "Estimated total startup schema tokens."
+    value: ${{ steps.vet.outputs.total_tokens }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+
+    - name: Build and run mcp-vet
+      id: vet
+      shell: bash
+      env:
+        MV_ACTION_PATH: ${{ github.action_path }}
+        MV_FILE: ${{ inputs.file }}
+        MV_COMMAND: ${{ inputs.command }}
+        MV_MAX_TOOLS: ${{ inputs.max-tools }}
+        MV_MAX_TOKENS: ${{ inputs.max-tokens }}
+        MV_FAIL_ON_WARNING: ${{ inputs.fail-on-warning }}
+        MV_WRITE_SUMMARY: ${{ inputs.write-summary }}
+      run: |
+        set -euo pipefail
+        if [ ! -f "${MV_ACTION_PATH}/dist/cli.js" ]; then
+          (cd "${MV_ACTION_PATH}" && npm install --no-audit --no-fund && npm run build)
+        fi
+
+        COMMON_ARGS=(--max-tools "${MV_MAX_TOOLS}" --max-tokens "${MV_MAX_TOKENS}")
+        if [ "${MV_FAIL_ON_WARNING}" = "true" ]; then
+          COMMON_ARGS+=(--fail-on-warning)
+        fi
+
+        JSON_OUT="$(mktemp)"
+        MD_OUT="$(mktemp)"
+
+        set +e
+        if [ -n "${MV_FILE}" ]; then
+          node "${MV_ACTION_PATH}/dist/cli.js" check "${MV_FILE}" "${COMMON_ARGS[@]}" --format json > "${JSON_OUT}"
+          EXIT_CODE=$?
+          node "${MV_ACTION_PATH}/dist/cli.js" check "${MV_FILE}" "${COMMON_ARGS[@]}" --format markdown > "${MD_OUT}" || true
+        elif [ -n "${MV_COMMAND}" ]; then
+          read -r -a CMD_ARR <<< "${MV_COMMAND}"
+          node "${MV_ACTION_PATH}/dist/cli.js" probe "${COMMON_ARGS[@]}" --format json -- "${CMD_ARR[@]}" > "${JSON_OUT}"
+          EXIT_CODE=$?
+          node "${MV_ACTION_PATH}/dist/cli.js" probe "${COMMON_ARGS[@]}" --format markdown -- "${CMD_ARR[@]}" > "${MD_OUT}" || true
+        else
+          echo "Either 'file' or 'command' input must be provided." >&2
+          exit 2
+        fi
+        set -e
+
+        if [ "${MV_WRITE_SUMMARY}" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          cat "${MD_OUT}" >> "${GITHUB_STEP_SUMMARY}"
+        fi
+
+        node -e '
+          const fs = require("node:fs");
+          const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+          console.log(`grade=${data.grade}`);
+          console.log(`score=${data.score}`);
+          console.log(`tool_count=${data.toolCount}`);
+          console.log(`total_tokens=${data.totalEstimatedTokens}`);
+        ' "${JSON_OUT}" >> "${GITHUB_OUTPUT}"
+
+        exit "${EXIT_CODE}"

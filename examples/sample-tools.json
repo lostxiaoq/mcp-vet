@@ -1,0 +1,31 @@
+{
+  "tools": [
+    {
+      "name": "search_docs",
+      "description": "Search indexed library documentation by semantic query and optional version filter.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "library": {
+            "type": "string",
+            "description": "Library identifier (e.g. react, nextjs, vitest)."
+          },
+          "query": {
+            "type": "string",
+            "description": "Natural-language search query."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of snippets to return (1-20).",
+            "default": 5
+          }
+        },
+        "required": ["library", "query"]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    }
+  ]
+}

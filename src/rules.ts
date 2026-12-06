@@ -1,0 +1,140 @@
+import type { ProviderName, Severity } from "./types.js";
+
+/** Documentation metadata for a single mcp-vet rule. */
+export interface RuleSpec {
+  code: string;
+  defaultSeverity: Severity;
+  title: string;
+  summary: string;
+  providers: ProviderName[];
+  remediation: string;
+}
+
+export const RULE_CATALOG: readonly RuleSpec[] = [
+  {
+    code: "MV001",
+    defaultSeverity: "error",
+    title: "Non-portable tool name",
+    summary: "Tool name must match ^[a-zA-Z0-9_-]{1,64}$ for Claude, OpenAI, and Gemini APIs.",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Rename the tool using only ASCII letters, digits, underscores, or hyphens (max 64 chars).",
+  },
+  {
+    code: "MV002",
+    defaultSeverity: "error",
+    title: "Invalid or missing object inputSchema",
+    summary: "MCP tool inputSchema must be a JSON Schema object with type: \"object\".",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Set `inputSchema: { type: \"object\", properties: { ... } }` on every tool.",
+  },
+  {
+    code: "MV003",
+    defaultSeverity: "error",
+    title: "Unknown property in required list",
+    summary: "A field listed in `required` is not declared under `properties`.",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Add the missing property definition to `properties` or fix the typo in `required`.",
+  },
+  {
+    code: "MV004",
+    defaultSeverity: "error",
+    title: "Array property missing items schema",
+    summary: "JSON Schema `type: \"array\"` without `items` is rejected by OpenAI and Gemini tool APIs.",
+    providers: ["openai", "gemini"],
+    remediation: "Declare an explicit `items` schema (e.g. `{ type: \"string\" }`) on every array property.",
+  },
+  {
+    code: "MV005",
+    defaultSeverity: "error",
+    title: "Unsupported top-level schema combinator or $ref",
+    summary: "Top-level `oneOf`, `anyOf`, `allOf`, `not`, or `$ref` on `inputSchema` breaks major LLM APIs.",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Flatten top-level parameters into a single `type: \"object\"` with explicit `properties`, or split into distinct tools.",
+  },
+  {
+    code: "MV006",
+    defaultSeverity: "warning",
+    title: "Missing or overly terse tool description",
+    summary: "Tool description is missing or shorter than 20 characters.",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Write 1–2 crisp sentences explaining what the tool does and when an agent should choose it.",
+  },
+  {
+    code: "MV007",
+    defaultSeverity: "warning",
+    title: "Bloated tool description",
+    summary: "Tool description exceeds the recommended startup token budget (~350 tokens).",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Tighten verbose examples and move reference documentation out of the tool schema.",
+  },
+  {
+    code: "MV008",
+    defaultSeverity: "warning",
+    title: "Parameter missing description",
+    summary: "A property in `inputSchema.properties` has no `description` string.",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Add a concise `description` explaining expected format, units, or allowed values.",
+  },
+  {
+    code: "MV009",
+    defaultSeverity: "warning",
+    title: "Mutating or destructive tool missing MCP annotations",
+    summary: "A write/delete/exec tool omits MCP `annotations.destructiveHint` or `readOnlyHint`.",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Populate MCP `annotations` (`destructiveHint`, `readOnlyHint`, `idempotentHint`) so clients can prompt users safely.",
+  },
+  {
+    code: "MV010",
+    defaultSeverity: "warning",
+    title: "Default value mismatches declared JSON Schema type",
+    summary: "A property's `default` value does not match its declared `type` (e.g. string default for integer).",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Align `default` with the declared JSON Schema `type` to prevent confusing models and validators.",
+  },
+  {
+    code: "MV011",
+    defaultSeverity: "warning",
+    title: "Overlapping / ambiguous tool descriptions",
+    summary: "Two tools share nearly identical descriptions, increasing tool-selection confusion.",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Differentiate each tool's scope and trigger conditions explicitly, or merge redundant tools.",
+  },
+  {
+    code: "MV012",
+    defaultSeverity: "warning",
+    title: "Excessive server tool surface or schema token budget",
+    summary: "Server exposes too many tools (> 25) or consumes too many startup tokens (> 8,000).",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Consolidate overlapping tools or expose an allowlist / toolset filter (e.g. read-only vs full mode).",
+  },
+] as const;
+
+export const RULES_BY_CODE: ReadonlyMap<string, RuleSpec> = new Map(
+  RULE_CATALOG.map((rule) => [rule.code, rule]),
+);
+
+export function renderRulesTable(): string {
+  const lines = ["mcp-vet Diagnostic Rules:", ""];
+  for (const rule of RULE_CATALOG) {
+    const sev = rule.defaultSeverity.padEnd(7);
+    lines.push(`  ${rule.code}  [${sev}]  ${rule.title}`);
+    lines.push(`         ${rule.summary}`);
+  }
+  lines.push("");
+  lines.push("Run `mcp-vet explain <CODE>` (e.g. `mcp-vet explain MV004`) for details.");
+  return lines.join("\n");
+}
+
+export function renderRuleDetail(code: string): string | undefined {
+  const rule = RULES_BY_CODE.get(code.toUpperCase());
+  if (!rule) return undefined;
+  return [
+    `${rule.code}: ${rule.title}`,
+    `Severity: ${rule.defaultSeverity}`,
+    `Providers affected: ${rule.providers.join(", ")}`,
+    "",
+    `Summary: ${rule.summary}`,
+    "",
+    `How to fix: ${rule.remediation}`,
+  ].join("\n");
+}

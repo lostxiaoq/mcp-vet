@@ -1,0 +1,404 @@
+import type {
+  Finding,
+  McpToolDefinition,
+  ProviderCompatibility,
+  ProviderName,
+  ToolMetrics,
+  VetOptions,
+  VetReport,
+} from "./types.js";
+
+const TOOL_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const TOP_LEVEL_DISALLOWED_KEYS = ["oneOf", "anyOf", "allOf", "not", "$ref"] as const;
+const MUTATING_NAME_RE =
+  /(?:^|[_-])(delete|remove|drop|destroy|purge|reset|exec|execute|run|shell|bash|write|edit|update|patch|create|post|send|publish|deploy|kill|stop|restart)(?:$|[_-])/i;
+const STOP_WORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "that",
+  "this",
+  "into",
+  "your",
+  "will",
+  "returns",
+  "return",
+  "tool",
+  "used",
+  "use",
+]);
+
+/** Fast, zero-dependency token estimator aligned with JSON/English BPE density. */
+export function estimateTokens(value: unknown): number {
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  if (!text) return 0;
+  // Compact JSON & English identifiers average ~3.6 chars per token
+  return Math.max(1, Math.ceil(text.length / 3.6));
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function matchesSchemaType(value: unknown, declaredType: unknown): boolean {
+  if (Array.isArray(declaredType)) {
+    return declaredType.some((t) => matchesSchemaType(value, t));
+  }
+  switch (declaredType) {
+    case "string":
+      return typeof value === "string";
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    case "boolean":
+      return typeof value === "boolean";
+    case "array":
+      return Array.isArray(value);
+    case "object":
+      return isPlainObject(value);
+    case "null":
+      return value === null;
+    default:
+      return true;
+  }
+}
+
+function tokenizeDescription(text: string): Set<string> {
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+  return new Set(words);
+}
+
+function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let intersection = 0;
+  for (const w of a) {
+    if (b.has(w)) intersection++;
+  }
+  const union = a.size + b.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+
+function inspectNestedArrays(
+  toolName: string,
+  propPath: string,
+  schema: Record<string, unknown>,
+  findings: Finding[],
+): void {
+  const declaredType = schema.type;
+  const isArrayType =
+    declaredType === "array" ||
+    (Array.isArray(declaredType) && declaredType.includes("array"));
+
+  if (isArrayType) {
+    if (schema.items === undefined) {
+      findings.push({
+        code: "MV004",
+        severity: "error",
+        title: "Array property missing items schema",
+        message: `Tool \`${toolName}\` parameter \`${propPath}\` has type "array" without an \`items\` schema.`,
+        suggestion: `Add an explicit \`items\` schema (e.g. \`{"type": "string"}\`) to \`${propPath}\`.`,
+        tool: toolName,
+        property: propPath,
+        providers: ["openai", "gemini"],
+      });
+    } else if (isPlainObject(schema.items)) {
+      inspectNestedArrays(toolName, `${propPath}[]`, schema.items, findings);
+    }
+  }
+
+  if (isPlainObject(schema.properties)) {
+    for (const [childKey, childSchema] of Object.entries(schema.properties)) {
+      if (isPlainObject(childSchema)) {
+        inspectNestedArrays(toolName, `${propPath}.${childKey}`, childSchema, findings);
+      }
+    }
+  }
+}
+
+function gradeFromScore(score: number): VetReport["grade"] {
+  if (score >= 90) return "A";
+  if (score >= 80) return "B";
+  if (score >= 65) return "C";
+  if (score >= 50) return "D";
+  return "F";
+}
+
+/**
+ * Vet an array of MCP tool definitions against protocol, cross-provider,
+ * LLM ergonomics, security annotation, and token-budget rules (`MV001`–`MV012`).
+ */
+export function vetTools(tools: readonly McpToolDefinition[], options: VetOptions = {}): VetReport {
+  const source = options.source ?? "<memory>";
+  const maxTools = options.maxTools ?? 25;
+  const maxTotalTokens = options.maxTotalTokens ?? 8_000;
+  const maxDescriptionTokens = options.maxDescriptionTokens ?? 350;
+  const minDescriptionChars = options.minDescriptionChars ?? 20;
+  const similarityThreshold = options.similarityThreshold ?? 0.72;
+  const ignored = new Set((options.ignoreRules ?? []).map((r) => r.toUpperCase()));
+
+  const findings: Finding[] = [];
+  const metrics: ToolMetrics[] = [];
+  const descTokensByTool: Array<{ name: string; tokens: Set<string> }> = [];
+
+  for (const tool of tools) {
+    const name = typeof tool.name === "string" ? tool.name : "";
+    const description = typeof tool.description === "string" ? tool.description.trim() : "";
+    const schema = isPlainObject(tool.inputSchema) ? tool.inputSchema : undefined;
+    const properties = schema && isPlainObject(schema.properties) ? schema.properties : undefined;
+    const required =
+      schema && Array.isArray(schema.required)
+        ? schema.required.filter((r): r is string => typeof r === "string")
+        : [];
+    const hasAnnotations = isPlainObject(tool.annotations) && Object.keys(tool.annotations).length > 0;
+
+    const estTokens = estimateTokens(tool);
+    metrics.push({
+      name: name || "<unnamed>",
+      estimatedTokens: estTokens,
+      descriptionChars: description.length,
+      propertyCount: properties ? Object.keys(properties).length : 0,
+      requiredCount: required.length,
+      hasAnnotations,
+    });
+
+    // MV001: Cross-provider portable tool name
+    if (!TOOL_NAME_RE.test(name)) {
+      findings.push({
+        code: "MV001",
+        severity: "error",
+        title: "Non-portable tool name",
+        message: `Tool name \`${name || "<empty>"}\` does not match ^[a-zA-Z0-9_-]{1,64}$.`,
+        suggestion: "Rename using only ASCII letters, numbers, underscores, or hyphens (1–64 chars).",
+        tool: name || "<unnamed>",
+        providers: ["claude", "openai", "gemini"],
+      });
+    }
+
+    // MV002: Valid object inputSchema
+    if (!schema || schema.type !== "object") {
+      findings.push({
+        code: "MV002",
+        severity: "error",
+        title: "Invalid or missing object inputSchema",
+        message: `Tool \`${name}\` has ${schema ? `inputSchema.type=${JSON.stringify(schema.type)}` : "no inputSchema"} instead of "object".`,
+        suggestion: 'Define `inputSchema: { "type": "object", "properties": {} }`.',
+        tool: name,
+        providers: ["claude", "openai", "gemini"],
+      });
+    }
+
+    // MV005: Disallowed top-level schema combinators or $ref
+    if (schema) {
+      const badTopKeys = TOP_LEVEL_DISALLOWED_KEYS.filter((k) => k in schema);
+      if (badTopKeys.length > 0) {
+        findings.push({
+          code: "MV005",
+          severity: "error",
+          title: "Unsupported top-level schema combinator or $ref",
+          message: `Tool \`${name}\` uses top-level ${badTopKeys.map((k) => `\`${k}\``).join(", ")} in inputSchema.`,
+          suggestion: "Flatten top-level fields into a single object schema or split into separate tools.",
+          tool: name,
+          providers: ["claude", "openai", "gemini"],
+        });
+      }
+    }
+
+    // MV003: required refers to undeclared property
+    if (required.length > 0) {
+      const declared = new Set(properties ? Object.keys(properties) : []);
+      for (const reqKey of required) {
+        if (!declared.has(reqKey)) {
+          findings.push({
+            code: "MV003",
+            severity: "error",
+            title: "Unknown property in required list",
+            message: `Tool \`${name}\` lists \`${reqKey}\` in \`required\`, but it is not in \`properties\`.`,
+            suggestion: `Declare \`${reqKey}\` inside \`inputSchema.properties\` or fix the typo.`,
+            tool: name,
+            property: reqKey,
+            providers: ["claude", "openai", "gemini"],
+          });
+        }
+      }
+    }
+
+    // Property-level checks: MV004, MV008, MV010
+    if (properties) {
+      for (const [propName, rawPropSchema] of Object.entries(properties)) {
+        if (!isPlainObject(rawPropSchema)) continue;
+
+        // MV004: Recursive array items check
+        inspectNestedArrays(name, propName, rawPropSchema, findings);
+
+        // MV008: Missing parameter description
+        const propDesc =
+          typeof rawPropSchema.description === "string" ? rawPropSchema.description.trim() : "";
+        if (!propDesc) {
+          findings.push({
+            code: "MV008",
+            severity: "warning",
+            title: "Parameter missing description",
+            message: `Tool \`${name}\` parameter \`${propName}\` has no description.`,
+            suggestion: `Add a concise \`description\` for \`${propName}\` (format, units, or examples).`,
+            tool: name,
+            property: propName,
+            providers: ["claude", "openai", "gemini"],
+          });
+        }
+
+        // MV010: Default value type mismatch
+        if ("default" in rawPropSchema && "type" in rawPropSchema) {
+          if (!matchesSchemaType(rawPropSchema.default, rawPropSchema.type)) {
+            findings.push({
+              code: "MV010",
+              severity: "warning",
+              title: "Default value mismatches declared JSON Schema type",
+              message: `Tool \`${name}\` parameter \`${propName}\` declares type ${JSON.stringify(rawPropSchema.type)} but has default ${JSON.stringify(rawPropSchema.default)}.`,
+              suggestion: `Change \`default\` on \`${propName}\` to match type ${JSON.stringify(rawPropSchema.type)}.`,
+              tool: name,
+              property: propName,
+              providers: ["claude", "openai", "gemini"],
+            });
+          }
+        }
+      }
+    }
+
+    // MV006 & MV007: Description length checks
+    if (description.length < minDescriptionChars) {
+      findings.push({
+        code: "MV006",
+        severity: "warning",
+        title: "Missing or overly terse tool description",
+        message: `Tool \`${name}\` description is ${description.length} chars (minimum recommended: ${minDescriptionChars}).`,
+        suggestion: "Write 1–2 concise sentences explaining what the tool does and when to call it.",
+        tool: name,
+        providers: ["claude", "openai", "gemini"],
+      });
+    } else {
+      const descTokens = estimateTokens(description);
+      if (descTokens > maxDescriptionTokens) {
+        findings.push({
+          code: "MV007",
+          severity: "warning",
+          title: "Bloated tool description",
+          message: `Tool \`${name}\` description consumes ~${descTokens} tokens (threshold: ${maxDescriptionTokens}).`,
+          suggestion: "Trim verbose examples from the tool description to reduce startup prompt overhead.",
+          tool: name,
+          providers: ["claude", "openai", "gemini"],
+        });
+      }
+      descTokensByTool.push({ name, tokens: tokenizeDescription(description) });
+    }
+
+    // MV009: Mutating / destructive tool missing MCP annotations
+    if (MUTATING_NAME_RE.test(name)) {
+      const ann = tool.annotations;
+      const hasSafetyHint =
+        ann !== undefined &&
+        (typeof ann.destructiveHint === "boolean" || typeof ann.readOnlyHint === "boolean");
+      if (!hasSafetyHint) {
+        findings.push({
+          code: "MV009",
+          severity: "warning",
+          title: "Mutating or destructive tool missing MCP annotations",
+          message: `Tool \`${name}\` looks mutating/destructive but omits \`annotations.destructiveHint\` and \`readOnlyHint\`.`,
+          suggestion: "Set MCP `annotations` (e.g. `{ destructiveHint: true, readOnlyHint: false }`) so clients can prompt safely.",
+          tool: name,
+          providers: ["claude", "openai", "gemini"],
+        });
+      }
+    }
+  }
+
+  // MV011: Overlapping / ambiguous tool descriptions
+  for (let i = 0; i < descTokensByTool.length; i++) {
+    const a = descTokensByTool[i];
+    if (!a || a.tokens.size < 4) continue;
+    for (let j = i + 1; j < descTokensByTool.length; j++) {
+      const b = descTokensByTool[j];
+      if (!b || b.tokens.size < 4) continue;
+      const sim = jaccardSimilarity(a.tokens, b.tokens);
+      if (sim >= similarityThreshold) {
+        findings.push({
+          code: "MV011",
+          severity: "warning",
+          title: "Overlapping / ambiguous tool descriptions",
+          message: `Tools \`${a.name}\` and \`${b.name}\` have highly similar descriptions (${Math.round(sim * 100)}% token overlap).`,
+          suggestion: "Clarify distinct trigger conditions in each description or merge redundant tools.",
+          tool: a.name,
+          providers: ["claude", "openai", "gemini"],
+        });
+      }
+    }
+  }
+
+  const totalEstimatedTokens = metrics.reduce((sum, m) => sum + m.estimatedTokens, 0);
+
+  // MV012: Server tool surface & total token budget
+  if (tools.length > maxTools || totalEstimatedTokens > maxTotalTokens) {
+    const reasons: string[] = [];
+    if (tools.length > maxTools) reasons.push(`${tools.length} tools (limit ${maxTools})`);
+    if (totalEstimatedTokens > maxTotalTokens) {
+      reasons.push(`~${totalEstimatedTokens.toLocaleString("en-US")} schema tokens (limit ${maxTotalTokens.toLocaleString("en-US")})`);
+    }
+    findings.push({
+      code: "MV012",
+      severity: tools.length > maxTools * 2 || totalEstimatedTokens > maxTotalTokens * 2 ? "error" : "warning",
+      title: "Excessive server tool surface or schema token budget",
+      message: `Server exposes ${reasons.join(" and ")}.`,
+      suggestion: "Consolidate tools or add an allowlist/toolset filter so clients only load needed tools.",
+      providers: ["claude", "openai", "gemini"],
+    });
+  }
+
+  const filteredFindings = findings
+    .filter((f) => !ignored.has(f.code.toUpperCase()))
+    .sort((a, b) => {
+      const rank = { error: 0, warning: 1, info: 2 } as const;
+      return rank[a.severity] - rank[b.severity] || a.code.localeCompare(b.code);
+    });
+
+  // Compute per-provider blocking compatibility (any error targeting that provider)
+  const providers: Record<ProviderName, ProviderCompatibility> = {
+    claude: { compatible: true, blockingErrors: 0 },
+    openai: { compatible: true, blockingErrors: 0 },
+    gemini: { compatible: true, blockingErrors: 0 },
+  };
+  for (const finding of filteredFindings) {
+    if (finding.severity !== "error") continue;
+    for (const p of finding.providers ?? (["claude", "openai", "gemini"] as const)) {
+      providers[p].blockingErrors++;
+      providers[p].compatible = false;
+    }
+  }
+
+  // Score calculation: start at 100, deduct per error/warning (capped)
+  let penalty = 0;
+  for (const f of filteredFindings) {
+    if (f.severity === "error") penalty += 15;
+    else if (f.severity === "warning") penalty += 4;
+    else penalty += 1;
+  }
+  const score = Math.max(0, Math.min(100, 100 - penalty));
+
+  metrics.sort((a, b) => b.estimatedTokens - a.estimatedTokens || a.name.localeCompare(b.name));
+
+  return {
+    source,
+    toolCount: tools.length,
+    totalEstimatedTokens,
+    score,
+    grade: gradeFromScore(score),
+    providers,
+    tools: metrics,
+    findings: filteredFindings,
+  };
+}

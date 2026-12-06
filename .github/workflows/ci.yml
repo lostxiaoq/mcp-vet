@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      - run: npm install
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Smoke test compiled CLI
+        run: |
+          node dist/cli.js explain
+          node dist/cli.js check examples/sample-tools.json --format markdown
+
+  dogfood-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: vet
+        uses: ./
+        with:
+          file: examples/sample-tools.json
+          fail-on-warning: "true"
+      - name: Verify outputs
+        run: |
+          echo "grade=${{ steps.vet.outputs.grade }} score=${{ steps.vet.outputs.score }} tools=${{ steps.vet.outputs.tool-count }}"
+          test "${{ steps.vet.outputs.grade }}" = "A"

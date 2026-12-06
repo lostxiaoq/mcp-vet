@@ -1,0 +1,92 @@
+# mcp-vet
+
+[![CI](https://github.com/lostxiaoq/mcp-vet/actions/workflows/ci.yml/badge.svg)](https://github.com/lostxiaoq/mcp-vet/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Node.js 20+](https://img.shields.io/badge/node-20+-brightgreen.svg)](https://nodejs.org/)
+
+**`go vet` for MCP servers — catch broken tool schemas, provider incompatibilities, missing safety annotations, and context bloat before users hit HTTP 400 at runtime.**
+
+`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library that inspects any Model Context Protocol (MCP) server — either offline from a saved `tools/list` JSON snapshot or live by spawning a stdio MCP server — and checks every tool against **Anthropic Claude, OpenAI GPT, and Google Gemini** compatibility rules (`MV001`–`MV012`).
+
+## Why?
+
+MCP servers frequently work in one client and mysteriously fail with HTTP 400 or poor tool selection in another:
+
+- Missing `items` on an `array` parameter? **OpenAI & Gemini reject the tool call with HTTP 400 (`MV004`).**
+- Top-level `oneOf` / `anyOf` / `$ref` in `inputSchema`? **Rejected across major LLM providers (`MV005`).**
+- Dots or spaces in a tool name (`git.commit`)? **Fails `^[a-zA-Z0-9_-]{1,64}$` (`MV001`).**
+- Typo in `required: ["userId"]` when `properties` defines `user_id`? **Caught statically (`MV003`).**
+- `delete_file` or `run_shell` without MCP `annotations.destructiveHint`? **Flagged (`MV009`).**
+- 45 tools burning 14,000 startup tokens or two near-identical tool descriptions? **Flagged (`MV011`, `MV012`).**
+
+## Quick Start
+
+```bash
+# Vet a saved MCP tools/list JSON snapshot (accepts [...], {tools:[...]}, or JSON-RPC envelope)
+npx mcp-vet check examples/sample-tools.json
+
+# Spawn a live local stdio MCP server, run initialize + tools/list, and vet its schemas
+npx mcp-vet probe -- node ./dist/server.js
+npx mcp-vet probe -- python3 -m my_mcp_server
+
+# Output JSON, GitHub PR Markdown, or SARIF 2.1.0 (for GitHub Code Scanning)
+npx mcp-vet check tools.json --format markdown
+npx mcp-vet check tools.json --format sarif > mcp-vet.sarif
+
+# Inspect all diagnostic rules or get details for one rule code
+npx mcp-vet explain
+npx mcp-vet explain MV004
+```
+
+### Reusable GitHub Action
+
+```yaml
+- uses: actions/checkout@v4
+- uses: lostxiaoq/mcp-vet@v0.1.0
+  with:
+    file: examples/sample-tools.json
+    max-tools: 25
+    max-tokens: 8000
+    fail-on-warning: "false"
+```
+
+## Diagnostic Rules (`MV001`–`MV012`)
+
+| Code | Severity | Providers | What it catches |
+|---|---|---|---|
+| `MV001` | Error | Claude, OpenAI, Gemini | Tool name violates `^[a-zA-Z0-9_-]{1,64}$` |
+| `MV002` | Error | Claude, OpenAI, Gemini | `inputSchema` missing or `type !== "object"` |
+| `MV003` | Error | Claude, OpenAI, Gemini | `required` references a property not declared in `properties` |
+| `MV004` | Error | OpenAI, Gemini | `array` property (including nested arrays) missing `items` schema |
+| `MV005` | Error | Claude, OpenAI, Gemini | Top-level `oneOf` / `anyOf` / `allOf` / `not` / `$ref` in `inputSchema` |
+| `MV006` | Warning | All | Missing or overly terse tool `description` (< 20 chars) |
+| `MV007` | Warning | All | Bloated tool `description` (> 350 est. tokens) |
+| `MV008` | Warning | All | Parameter in `inputSchema.properties` missing `description` |
+| `MV009` | Warning | All | Mutating/destructive tool name missing MCP `annotations.destructiveHint` / `readOnlyHint` |
+| `MV010` | Warning | All | `default` value type mismatches declared JSON Schema `type` |
+| `MV011` | Warning | All | Two tools have highly overlapping descriptions (≥ 72% token Jaccard similarity) |
+| `MV012` | Warning / Error | All | Excessive server surface (> 25 tools or > 8,000 est. schema tokens) |
+
+## Library API
+
+```ts
+import { vetTools } from "mcp-vet";
+
+const report = vetTools(tools, { maxTools: 20, maxTotalTokens: 6000 });
+console.log(report.grade, report.providers, report.findings);
+```
+
+## Local Development
+
+```bash
+git clone https://github.com/lostxiaoq/mcp-vet.git
+cd mcp-vet
+npm install
+npm run typecheck
+npm test
+npm run build
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

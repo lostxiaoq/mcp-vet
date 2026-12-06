@@ -1,0 +1,56 @@
+{
+  "name": "mcp-vet",
+  "version": "0.1.0",
+  "description": "Zero-dependency static & live linter for MCP server tool schemas — checks Claude, OpenAI & Gemini compatibility, LLM ergonomics, security annotations, and token budgets.",
+  "license": "MIT",
+  "author": "lostxiaoq",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "mcp-vet": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test .test-dist/test/*.test.js",
+    "clean": "rm -rf dist .test-dist"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "linter",
+    "json-schema",
+    "llm",
+    "ai-agents",
+    "claude",
+    "openai",
+    "gemini",
+    "cli",
+    "sarif"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lostxiaoq/mcp-vet.git"
+  },
+  "homepage": "https://github.com/lostxiaoq/mcp-vet#readme",
+  "bugs": {
+    "url": "https://github.com/lostxiaoq/mcp-vet/issues"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}
