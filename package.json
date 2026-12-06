@@ -1,6 +1,6 @@
 {
   "name": "mcp-vet",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Zero-dependency static & live linter for MCP server tool schemas — checks Claude, OpenAI & Gemini compatibility, LLM ergonomics, security annotations, and token budgets.",
   "license": "MIT",
   "author": "lostxiaoq",

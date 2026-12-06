@@ -1,0 +1,273 @@
+import type { McpToolDefinition, VetOptions, VetReport } from "./types.js";
+import { vetTools } from "./vet.js";
+
+const DESTRUCTIVE_NAME_RE =
+  /(?:^|[_-])(delete|remove|drop|destroy|purge|reset|exec|execute|run|shell|bash|kill|stop|restart)(?:$|[_-])/i;
+const MUTATING_NAME_RE =
+  /(?:^|[_-])(delete|remove|drop|destroy|purge|reset|exec|execute|run|shell|bash|write|edit|update|patch|create|post|send|publish|deploy|kill|stop|restart)(?:$|[_-])/i;
+
+/** Description of one deterministic schema fix applied by `fixToolSchemas`. */
+export interface AppliedFix {
+  code: string;
+  tool: string;
+  property?: string;
+  description: string;
+}
+
+/** Result returned by `fixToolSchemas`. */
+export interface FixReport {
+  fixedTools: McpToolDefinition[];
+  appliedFixes: AppliedFix[];
+  beforeReport: VetReport;
+  afterReport: VetReport;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function coercePrimitive(value: unknown, declaredType: unknown): { ok: boolean; value?: unknown } {
+  const target = Array.isArray(declaredType) ? declaredType[0] : declaredType;
+  if (target === "integer" && typeof value === "string" && /^-?\d+$/.test(value.trim())) {
+    return { ok: true, value: Number.parseInt(value.trim(), 10) };
+  }
+  if (target === "number" && typeof value === "string" && value.trim() !== "") {
+    const num = Number(value.trim());
+    if (Number.isFinite(num)) return { ok: true, value: num };
+  }
+  if (target === "boolean" && typeof value === "string") {
+    const low = value.trim().toLowerCase();
+    if (low === "true") return { ok: true, value: true };
+    if (low === "false") return { ok: true, value: false };
+  }
+  if (target === "string" && (typeof value === "number" || typeof value === "boolean")) {
+    return { ok: true, value: String(value) };
+  }
+  return { ok: false };
+}
+
+function matchesDeclaredType(value: unknown, declaredType: unknown): boolean {
+  if (Array.isArray(declaredType)) {
+    return declaredType.some((t) => matchesDeclaredType(value, t));
+  }
+  switch (declaredType) {
+    case "string":
+      return typeof value === "string";
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    case "boolean":
+      return typeof value === "boolean";
+    case "array":
+      return Array.isArray(value);
+    case "object":
+      return isPlainObject(value);
+    case "null":
+      return value === null;
+    default:
+      return true;
+  }
+}
+
+function fixNestedSchema(
+  toolName: string,
+  propPath: string,
+  schema: Record<string, unknown>,
+  applied: AppliedFix[],
+): void {
+  const declaredType = schema.type;
+  const isArray =
+    declaredType === "array" ||
+    (Array.isArray(declaredType) && declaredType.includes("array"));
+
+  // MV004: Add missing items schema on arrays
+  if (isArray && schema.items === undefined) {
+    schema.items = { type: "string" };
+    applied.push({
+      code: "MV004",
+      tool: toolName,
+      property: propPath,
+      description: `Added default \`items: { "type": "string" }\` to array parameter \`${propPath}\`.`,
+    });
+  } else if (isArray && isPlainObject(schema.items)) {
+    fixNestedSchema(toolName, `${propPath}[]`, schema.items, applied);
+  }
+
+  // MV010: Fix mismatched default value
+  if ("default" in schema && "type" in schema && !matchesDeclaredType(schema.default, schema.type)) {
+    const coerced = coercePrimitive(schema.default, schema.type);
+    if (coerced.ok) {
+      const prev = JSON.stringify(schema.default);
+      schema.default = coerced.value;
+      applied.push({
+        code: "MV010",
+        tool: toolName,
+        property: propPath,
+        description: `Coerced \`default\` on \`${propPath}\` from ${prev} to ${JSON.stringify(coerced.value)}.`,
+      });
+    } else {
+      delete schema.default;
+      applied.push({
+        code: "MV010",
+        tool: toolName,
+        property: propPath,
+        description: `Removed incompatible \`default\` on \`${propPath}\`.`,
+      });
+    }
+  }
+
+  // MV014: Drop empty enum or coerce mismatched string enums
+  if (Array.isArray(schema.enum)) {
+    if (schema.enum.length === 0) {
+      delete schema.enum;
+      applied.push({
+        code: "MV014",
+        tool: toolName,
+        property: propPath,
+        description: `Removed empty \`enum: []\` on \`${propPath}\`.`,
+      });
+    } else if (schema.type === "string" && schema.enum.some((v) => typeof v !== "string")) {
+      const next = schema.enum.map((v) =>
+        typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : v,
+      );
+      if (next.every((v) => typeof v === "string")) {
+        schema.enum = next;
+        applied.push({
+          code: "MV014",
+          tool: toolName,
+          property: propPath,
+          description: `Coerced \`enum\` values on \`${propPath}\` to strings for cross-provider compatibility.`,
+        });
+      }
+    }
+  }
+
+  if (isPlainObject(schema.properties)) {
+    for (const [childKey, childSchema] of Object.entries(schema.properties)) {
+      if (isPlainObject(childSchema)) {
+        fixNestedSchema(toolName, `${propPath}.${childKey}`, childSchema, applied);
+      }
+    }
+  }
+}
+
+/**
+ * Deterministically auto-fix safe, unambiguous MCP tool-schema defects
+ * (`MV002`, `MV003`, `MV004`, `MV009`, `MV010`, `MV014`) without renaming tools
+ * or mutating the input array.
+ */
+export function fixToolSchemas(
+  tools: readonly McpToolDefinition[],
+  options: VetOptions = {},
+): FixReport {
+  const beforeReport = vetTools(tools, options);
+  const fixedTools = structuredClone([...tools]);
+  const appliedFixes: AppliedFix[] = [];
+
+  for (const tool of fixedTools) {
+    const name = typeof tool.name === "string" ? tool.name : "<unnamed>";
+
+    // MV002: Ensure object inputSchema exists
+    if (!isPlainObject(tool.inputSchema)) {
+      tool.inputSchema = { type: "object", properties: {} };
+      appliedFixes.push({
+        code: "MV002",
+        tool: name,
+        description: `Initialized missing \`inputSchema\` as \`{ "type": "object", "properties": {} }\`.`,
+      });
+    } else if (tool.inputSchema.type === undefined) {
+      tool.inputSchema.type = "object";
+      if (!isPlainObject(tool.inputSchema.properties)) {
+        tool.inputSchema.properties = {};
+      }
+      appliedFixes.push({
+        code: "MV002",
+        tool: name,
+        description: `Set missing \`inputSchema.type\` to \`"object"\`.`,
+      });
+    }
+
+    const schema = tool.inputSchema;
+    const properties = isPlainObject(schema.properties) ? schema.properties : undefined;
+
+    // MV003: Prune unknown keys in `required`
+    if (Array.isArray(schema.required)) {
+      const declared = new Set(properties ? Object.keys(properties) : []);
+      const kept: unknown[] = [];
+      const removed: string[] = [];
+      for (const reqKey of schema.required) {
+        if (typeof reqKey === "string" && !declared.has(reqKey)) {
+          removed.push(reqKey);
+        } else {
+          kept.push(reqKey);
+        }
+      }
+      if (removed.length > 0) {
+        schema.required = kept;
+        appliedFixes.push({
+          code: "MV003",
+          tool: name,
+          description: `Removed undeclared required key(s): ${removed.map((k) => `\`${k}\``).join(", ")}.`,
+        });
+      }
+    }
+
+    // Property-level fixes: MV004, MV010, MV014
+    if (properties) {
+      for (const [propName, rawProp] of Object.entries(properties)) {
+        if (isPlainObject(rawProp)) {
+          fixNestedSchema(name, propName, rawProp, appliedFixes);
+        }
+      }
+    }
+
+    // MV009: Add safety annotations to mutating/destructive tools
+    if (MUTATING_NAME_RE.test(name)) {
+      const ann = tool.annotations;
+      const hasSafetyHint =
+        ann !== undefined &&
+        (typeof ann.destructiveHint === "boolean" || typeof ann.readOnlyHint === "boolean");
+      if (!hasSafetyHint) {
+        const destructive = DESTRUCTIVE_NAME_RE.test(name);
+        tool.annotations = {
+          ...(isPlainObject(ann) ? ann : {}),
+          destructiveHint: destructive,
+          readOnlyHint: false,
+        };
+        appliedFixes.push({
+          code: "MV009",
+          tool: name,
+          description: `Added MCP annotations \`{ destructiveHint: ${destructive}, readOnlyHint: false }\`.`,
+        });
+      }
+    }
+  }
+
+  const afterReport = vetTools(fixedTools, options);
+  return { fixedTools, appliedFixes, beforeReport, afterReport };
+}
+
+/** Render a concise terminal summary of applied schema auto-fixes. */
+export function renderFixSummary(result: FixReport, writtenPath?: string): string {
+  const lines: string[] = [
+    `mcp-vet fix  |  Applied ${result.appliedFixes.length} fix(es)`,
+    `Health: Grade ${result.beforeReport.grade} (${result.beforeReport.score}/100) -> Grade ${result.afterReport.grade} (${result.afterReport.score}/100)`,
+    `Findings: ${result.beforeReport.findings.length} -> ${result.afterReport.findings.length}`,
+  ];
+  if (writtenPath) {
+    lines.push(`Wrote fixed schema snapshot to: ${writtenPath}`);
+  } else if (result.appliedFixes.length > 0) {
+    lines.push("Dry run: pass --write or --output <FILE> to save changes.");
+  }
+  lines.push("");
+  if (result.appliedFixes.length === 0) {
+    lines.push("No auto-fixable schema issues found.");
+  } else {
+    for (const fix of result.appliedFixes) {
+      const loc = fix.property ? `${fix.tool}.${fix.property}` : fix.tool;
+      lines.push(`  [${fix.code}] ${loc}: ${fix.description}`);
+    }
+  }
+  return lines.join("\n");
+}

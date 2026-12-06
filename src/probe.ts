@@ -203,7 +203,7 @@ export async function probeStdioMcpServer(
       params: {
         protocolVersion: "2024-11-05",
         capabilities: {},
-        clientInfo: { name: "mcp-vet", version: "0.4.0" },
+        clientInfo: { name: "mcp-vet", version: "0.5.0" },
       },
     });
   });
@@ -277,7 +277,7 @@ export async function probeHttpMcpServer(
         params: {
           protocolVersion: "2025-03-26",
           capabilities: {},
-          clientInfo: { name: "mcp-vet", version: "0.4.0" },
+          clientInfo: { name: "mcp-vet", version: "0.5.0" },
         },
       }),
     });

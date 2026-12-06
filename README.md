@@ -27,6 +27,13 @@ MCP servers frequently work in one client and mysteriously fail with HTTP 400 or
 # Vet a saved MCP tools/list JSON snapshot (accepts [...], {tools:[...]}, or JSON-RPC envelope)
 npx mcp-vet check examples/sample-tools.json
 
+# Safely auto-fix unambiguous schema defects (MV002/003/004/009/010/014) — dry-run by default
+npx mcp-vet fix tools.json
+npx mcp-vet fix tools.json --output tools.fixed.json
+
+# Output JSON, Markdown, SARIF 2.1.0, or a self-contained offline interactive HTML report
+npx mcp-vet check tools.json --format html --output mcp-vet-report.html
+
 # Spawn a live local stdio MCP server, run initialize + tools/list, and optionally save a canonical snapshot
 npx mcp-vet probe -- node ./dist/server.js
 npx mcp-vet probe --save tools.snapshot.json -- python3 -m my_mcp_server
@@ -70,7 +77,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/mcp-vet@v0.4.0
+- uses: lostxiaoq/mcp-vet@v0.5.0
   with:
     file: examples/sample-tools.json
     max-tools: 25

@@ -2,6 +2,13 @@
 
 All notable changes to `mcp-vet` are documented in this file.
 
+## [0.5.0] - 2026-12-06
+
+### Added
+- **Safe Schema Auto-Fixer (`mcp-vet fix` & `fixToolSchemas`)**: Deterministically repairs unambiguous structural schema errors (`MV002` missing object schema, `MV003` undeclared `required` keys, `MV004` missing array `items`, `MV009` missing destructive/mutating MCP annotations, `MV010` coercible/invalid `default` types, `MV014` empty/coercible string `enum`) without ever renaming tools or mutating caller arrays. Dry-run by default; pass `--write` or `--output FILE` to persist.
+- **Offline Interactive HTML Report (`--format html` & `renderHtml`)**: Generates a zero-CDN single-file interactive dashboard with Claude/OpenAI/Gemini compatibility cards, SVG health gauge, severity-filterable findings, searchable tool table, dark/light toggle, and XSS-safe HTML/`<script>` escaping.
+- **Direct Artifact Output (`--output FILE`)**: Supported on `check`, `probe`, `probe-url`, `fix`, and `badge`.
+
 ## [0.4.0] - 2026-12-06
 
 ### Added

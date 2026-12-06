@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { renderBadgeJson, renderBadgeSvg } from "./badge.js";
 import { loadProjectConfig } from "./config.js";
 import {
@@ -8,6 +9,8 @@ import {
   renderDiffMarkdown,
   renderDiffTerminal,
 } from "./diff.js";
+import { fixToolSchemas, renderFixSummary } from "./fix.js";
+import { renderHtml } from "./html.js";
 import {
   loadToolsFromFile,
   probeHttpMcpServer,
@@ -20,7 +23,7 @@ import { renderRuleDetail, renderRulesTable } from "./rules.js";
 import type { VetOptions, VetReport } from "./types.js";
 import { vetTools } from "./vet.js";
 
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 
 const CI_WORKFLOW_SNIPPET = `name: MCP Schema Vet
 
@@ -48,6 +51,7 @@ const HELP = `mcp-vet v${VERSION} — Static & live linter for MCP server tool s
 
 Usage:
   mcp-vet check <tools.json> [options]        Vet a saved tools/list JSON file
+  mcp-vet fix <tools.json> [options]          Auto-fix safe schema defects (MV002/003/004/009/010/014)
   mcp-vet probe [options] -- <cmd> [args...]  Spawn a stdio MCP server and vet live tools/list
   mcp-vet probe-url <url> [options]           Probe a Streamable HTTP / SSE MCP endpoint
   mcp-vet diff <before.json> <after.json>     Detect breaking tool-schema changes & token deltas
@@ -56,16 +60,17 @@ Usage:
   mcp-vet init-ci                             Print a ready-to-use GitHub Actions workflow snippet
 
 Options:
-  --format <terminal|json|markdown|sarif|svg> Output format (default: terminal; badge defaults to json)
+  --format <terminal|json|markdown|sarif|html|svg> Output format (default: terminal; badge defaults to json)
   --max-tools <n>                             Max tools before MV012 triggers (default: 25)
   --max-tokens <n>                            Max total schema tokens before MV012 (default: 8000)
   --ignore-rule <CODE>                        Suppress a rule code (repeatable)
   --fail-on-warning                           Exit 1 on warnings in addition to errors
   --fail-on-breaking                          For \`diff\`: exit 1 if breaking schema changes exist
+  --write                                     For \`fix\`: overwrite the input file in place
+  --output <FILE>                             Write rendered report / badge / fixed snapshot to a file
   --header <Name: Value>                      For \`probe-url\`: custom HTTP header (repeatable, never logged)
   --save <FILE>                               For \`probe\` / \`probe-url\`: save canonical tools/list snapshot JSON
   --label <TEXT>                              For \`badge\`: left badge label (default: mcp-vet)
-  --output <FILE>                             For \`badge\`: write badge payload to a file
   --no-config                                 Ignore .mcp-vet.json and package.json "mcp-vet" defaults
   --timeout <ms>                              Timeout for live probes in ms (default: 10000)
   --top <n>                                   Max tools to list in summary (default: 10)
@@ -73,7 +78,7 @@ Options:
   -h, --help                                  Show help
 `;
 
-type OutputFormat = "terminal" | "json" | "markdown" | "sarif" | "svg";
+type OutputFormat = "terminal" | "json" | "markdown" | "sarif" | "html" | "svg";
 
 interface ParsedCliArgs {
   command: string;
@@ -87,6 +92,7 @@ interface ParsedCliArgs {
   label: string;
   output?: string;
   save?: string;
+  write: boolean;
   noConfig: boolean;
   failOnWarning: boolean;
   failOnBreaking: boolean;
@@ -108,6 +114,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     ignoreRules: [],
     headers: {},
     label: "mcp-vet",
+    write: false,
     noConfig: false,
     failOnWarning: false,
     failOnBreaking: false,
@@ -128,6 +135,8 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       result.failOnWarning = true;
     } else if (arg === "--fail-on-breaking") {
       result.failOnBreaking = true;
+    } else if (arg === "--write") {
+      result.write = true;
     } else if (arg === "--no-config") {
       result.noConfig = true;
     } else if (arg === "--format") {
@@ -137,6 +146,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         next !== "json" &&
         next !== "markdown" &&
         next !== "sarif" &&
+        next !== "html" &&
         next !== "svg"
       ) {
         throw new Error(`Invalid --format: ${next ?? "<missing>"}`);
@@ -195,9 +205,16 @@ function renderReport(report: VetReport, format: Exclude<OutputFormat, "svg">, t
       return renderMarkdown(report, top);
     case "sarif":
       return renderSarif(report, VERSION);
+    case "html":
+      return renderHtml(report, VERSION);
     default:
       return renderTerminal(report, top);
   }
+}
+
+async function writeTextOutput(filePath: string, content: string): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true });
+  await writeFile(filePath, `${content}\n`, "utf8");
 }
 
 export async function runCli(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
@@ -273,6 +290,26 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   };
   const failOnWarning = parsed.failOnWarning || Boolean(cfg.failOnWarning);
 
+  if (parsed.command === "fix") {
+    const filePath = parsed.positionals[0];
+    if (!filePath) {
+      process.stderr.write("Usage: mcp-vet fix <tools.json> [--write | --output FILE] [--format terminal|json]\n");
+      return 2;
+    }
+    const tools = await loadToolsFromFile(filePath);
+    const fixRes = fixToolSchemas(tools, { ...vetOpts, source: filePath });
+    const targetPath = parsed.output ?? (parsed.write ? filePath : undefined);
+    if (targetPath) {
+      await saveToolsSnapshot(targetPath, fixRes.fixedTools);
+    }
+    if (parsed.format === "json") {
+      process.stdout.write(`${JSON.stringify(fixRes, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${renderFixSummary(fixRes, targetPath)}\n`);
+    }
+    return 0;
+  }
+
   if (parsed.command === "badge") {
     const filePath = parsed.positionals[0];
     if (!filePath) {
@@ -288,7 +325,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     const report = vetTools(tools, { ...vetOpts, source: filePath });
     const out = badgeFmt === "svg" ? renderBadgeSvg(report, parsed.label) : renderBadgeJson(report, parsed.label);
     if (parsed.output) {
-      await writeFile(parsed.output, `${out}\n`, "utf8");
+      await writeTextOutput(parsed.output, out);
     } else {
       process.stdout.write(`${out}\n`);
     }
@@ -341,7 +378,12 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     return 2;
   }
 
-  process.stdout.write(`${renderReport(report, reportFormat, parsed.top)}\n`);
+  const rendered = renderReport(report, reportFormat, parsed.top);
+  if (parsed.output) {
+    await writeTextOutput(parsed.output, rendered);
+  } else {
+    process.stdout.write(`${rendered}\n`);
+  }
 
   const hasError = report.findings.some((f) => f.severity === "error");
   const hasWarning = report.findings.some((f) => f.severity === "warning");

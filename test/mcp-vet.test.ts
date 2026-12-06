@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import {
   diffToolSchemas,
   extractToolsFromPayload,
+  fixToolSchemas,
   loadProjectConfig,
   probeHttpMcpServer,
   probeStdioMcpServer,
@@ -15,6 +16,8 @@ import {
   renderBadgeSvg,
   renderDiffMarkdown,
   renderDiffTerminal,
+  renderFixSummary,
+  renderHtml,
   renderMarkdown,
   renderSarif,
   renderTerminal,
@@ -507,5 +510,75 @@ rl.on("line", (line) => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("auto-fixes MV002, MV003, MV004, MV009, MV010, and MV014 without mutating input", () => {
+    const broken: McpToolDefinition[] = [
+      {
+        name: "delete_records",
+        description: "Permanently delete matching database records by tag list.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            tags: { type: "array", description: "Target tags." }, // MV004
+            limit: { type: "integer", description: "Max rows.", default: "25" }, // MV010
+            mode: { type: "string", description: "Deletion mode.", enum: [] }, // MV014
+          },
+          required: ["tags", "nonexistent_key"], // MV003
+        },
+      },
+      {
+        name: "ping_health",
+        description: "Check health status of the upstream MCP server.",
+      }, // MV002
+    ];
+
+    const originalSnapshot = JSON.stringify(broken);
+    const res = fixToolSchemas(broken);
+
+    // Input array was never mutated
+    assert.equal(JSON.stringify(broken), originalSnapshot);
+
+    const fixedCodes = new Set(res.appliedFixes.map((f) => f.code));
+    for (const code of ["MV002", "MV003", "MV004", "MV009", "MV010", "MV014"]) {
+      assert.ok(fixedCodes.has(code), `Expected auto-fix for ${code}`);
+    }
+    assert.equal(res.beforeReport.providers.openai.compatible, false);
+    assert.equal(res.afterReport.providers.claude.compatible, true);
+    assert.equal(res.afterReport.providers.openai.compatible, true);
+    assert.equal(res.afterReport.providers.gemini.compatible, true);
+    assert.equal(res.afterReport.grade, "A");
+    assert.equal(res.fixedTools[0]?.annotations?.destructiveHint, true);
+    assert.equal(res.fixedTools[0]?.annotations?.readOnlyHint, false);
+
+    const summary = renderFixSummary(res);
+    assert.ok(summary.includes("Applied 6 fix(es)"));
+  });
+
+  it("renders offline XSS-safe interactive HTML reports", () => {
+    const report = vetTools(
+      [
+        {
+          name: "unsafe_desc_tool",
+          description: "Handles </script><img src=x onerror=alert(1)> payloads safely.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              items: { type: "array", description: "Items without items schema." },
+            },
+          },
+        },
+      ],
+      { source: "xss</script>.json" },
+    );
+
+    const doc = renderHtml(report, "0.5.0");
+    assert.ok(doc.startsWith("<!DOCTYPE html>"));
+    assert.ok(doc.includes("Anthropic Claude"));
+    assert.ok(doc.includes("OpenAI GPT"));
+    assert.ok(doc.includes("Google Gemini"));
+    assert.ok(doc.includes("MV004"));
+    // Exactly one real </script> tag (the template's own closing script)
+    assert.equal(doc.split("</script>").length - 1, 1);
   });
 });

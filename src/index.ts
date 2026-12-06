@@ -8,6 +8,9 @@ export {
   renderDiffTerminal,
 } from "./diff.js";
 export type { SchemaChange, SchemaDiffReport } from "./diff.js";
+export { fixToolSchemas, renderFixSummary } from "./fix.js";
+export type { AppliedFix, FixReport } from "./fix.js";
+export { renderHtml } from "./html.js";
 export {
   extractToolsFromPayload,
   loadToolsFromFile,
