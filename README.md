@@ -37,6 +37,10 @@ npx mcp-vet probe-url https://mcp.example.com/mcp --header "Authorization: Beare
 # Detect breaking tool-schema changes & token deltas between two snapshots (great for PR CI)
 npx mcp-vet diff main-tools.json pr-tools.json --format markdown --fail-on-breaking
 
+# Generate a shields.io JSON endpoint payload or standalone SVG README badge
+npx mcp-vet badge examples/sample-tools.json --format json
+npx mcp-vet badge examples/sample-tools.json --format svg --output mcp-vet-badge.svg
+
 # Output JSON, GitHub PR Markdown, or SARIF 2.1.0 (for GitHub Code Scanning)
 npx mcp-vet check tools.json --format markdown
 npx mcp-vet check tools.json --format sarif > mcp-vet.sarif
@@ -46,11 +50,24 @@ npx mcp-vet explain
 npx mcp-vet explain MV004
 ```
 
+### Configuration (`.mcp-vet.json` or `package.json`)
+
+Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` key in `package.json`); CLI flags always take precedence (use `--no-config` to ignore):
+
+```json
+{
+  "maxTools": 20,
+  "maxTotalTokens": 6000,
+  "ignoreRules": ["MV008"],
+  "failOnWarning": false
+}
+```
+
 ### Reusable GitHub Action
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/mcp-vet@v0.2.0
+- uses: lostxiaoq/mcp-vet@v0.3.0
   with:
     file: examples/sample-tools.json
     max-tools: 25

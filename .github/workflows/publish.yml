@@ -1,0 +1,26 @@
+name: Publish to npm
+
+on:
+  # Trigger manually once npm Trusted Publishing (OIDC) is configured for lostxiaoq/mcp-vet.
+  # Then uncomment the release trigger below for automatic release publishing:
+  # release:
+  #   types: [published]
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - run: npm install
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm publish --provenance --access public

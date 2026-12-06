@@ -1,3 +1,6 @@
+export { renderBadgeJson, renderBadgeSvg } from "./badge.js";
+export { loadProjectConfig } from "./config.js";
+export type { ProjectVetConfig } from "./config.js";
 export {
   diffToolSchemas,
   renderDiffJson,

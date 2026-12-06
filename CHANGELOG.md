@@ -2,6 +2,13 @@
 
 All notable changes to `mcp-vet` are documented in this file.
 
+## [0.3.0] - 2026-12-06
+
+### Added
+- **Project Configuration (`loadProjectConfig`)**: Automatically loads repository defaults (`maxTools`, `maxTotalTokens`, `ignoreRules`, `failOnWarning`, etc.) from `.mcp-vet.json` or the `"mcp-vet"` section of `package.json` (overridable by CLI flags or disabled with `--no-config`).
+- **README Health Badges (`mcp-vet badge`)**: Generates either a shields.io Endpoint JSON payload (`--format json`) or a self-contained flat SVG badge (`--format svg`) with optional `--label` and `--output` flags.
+- **npm OIDC Release Workflow**: Added manual `workflow_dispatch` `.github/workflows/publish.yml` ready for npm Trusted Publishing.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

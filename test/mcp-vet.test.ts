@@ -8,8 +8,11 @@ import { describe, it } from "node:test";
 import {
   diffToolSchemas,
   extractToolsFromPayload,
+  loadProjectConfig,
   probeHttpMcpServer,
   probeStdioMcpServer,
+  renderBadgeJson,
+  renderBadgeSvg,
   renderDiffMarkdown,
   renderDiffTerminal,
   renderMarkdown,
@@ -355,5 +358,78 @@ rl.on("line", (line) => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("loads project config from .mcp-vet.json with package.json fallback", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mcp-vet-cfg-"));
+    try {
+      // Empty directory -> empty config
+      assert.deepEqual(await loadProjectConfig(dir), {});
+
+      // package.json fallback
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "demo-mcp",
+          "mcp-vet": { maxTools: 15, ignoreRules: ["MV008"], failOnWarning: true },
+        }),
+        "utf8",
+      );
+      const fromPkg = await loadProjectConfig(dir);
+      assert.equal(fromPkg.sourcePath, "package.json");
+      assert.equal(fromPkg.maxTools, 15);
+      assert.deepEqual(fromPkg.ignoreRules, ["MV008"]);
+      assert.equal(fromPkg.failOnWarning, true);
+
+      // .mcp-vet.json takes precedence over package.json
+      await writeFile(
+        join(dir, ".mcp-vet.json"),
+        JSON.stringify({ maxTools: 10, maxTotalTokens: 4000 }),
+        "utf8",
+      );
+      const fromDotfile = await loadProjectConfig(dir);
+      assert.equal(fromDotfile.sourcePath, ".mcp-vet.json");
+      assert.equal(fromDotfile.maxTools, 10);
+      assert.equal(fromDotfile.maxTotalTokens, 4000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("renders shields.io JSON and XML-safe standalone SVG badges", () => {
+    const cleanReport = vetTools([
+      {
+        name: "ping",
+        description: "Verify server connectivity and protocol handshake health.",
+        inputSchema: { type: "object", properties: {} },
+        annotations: { readOnlyHint: true },
+      },
+    ]);
+    const badgePayload = JSON.parse(renderBadgeJson(cleanReport, "MCP Schema")) as {
+      schemaVersion: number;
+      label: string;
+      message: string;
+      color: string;
+    };
+    assert.equal(badgePayload.schemaVersion, 1);
+    assert.equal(badgePayload.label, "MCP Schema");
+    assert.equal(badgePayload.color, "brightgreen");
+    assert.ok(badgePayload.message.includes("Grade A"));
+    assert.ok(badgePayload.message.includes("3/3 LLMs"));
+
+    const svg = renderBadgeSvg(cleanReport, "a&b <mcp>");
+    assert.ok(svg.startsWith("<svg "));
+    assert.ok(svg.includes("a&amp;b &lt;mcp&gt;"));
+    assert.ok(svg.includes("Grade A"));
+
+    const failingReport = vetTools([
+      {
+        name: "bad.name!",
+        description: "x",
+        inputSchema: { type: "string" },
+      },
+    ]);
+    const failJson = JSON.parse(renderBadgeJson(failingReport)) as { message: string; color: string };
+    assert.ok(failJson.message.includes("incompat"));
   });
 });

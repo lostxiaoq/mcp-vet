@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { writeFile } from "node:fs/promises";
+import { renderBadgeJson, renderBadgeSvg } from "./badge.js";
+import { loadProjectConfig } from "./config.js";
 import {
   diffToolSchemas,
   renderDiffJson,
@@ -16,7 +19,7 @@ import { renderRuleDetail, renderRulesTable } from "./rules.js";
 import type { VetOptions, VetReport } from "./types.js";
 import { vetTools } from "./vet.js";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 
 const HELP = `mcp-vet v${VERSION} — Static & live linter for MCP server tool schemas
 
@@ -25,31 +28,40 @@ Usage:
   mcp-vet probe [options] -- <cmd> [args...]  Spawn a stdio MCP server and vet live tools/list
   mcp-vet probe-url <url> [options]           Probe a Streamable HTTP / SSE MCP endpoint
   mcp-vet diff <before.json> <after.json>     Detect breaking tool-schema changes & token deltas
+  mcp-vet badge <tools.json> [options]        Generate a shields.io JSON or standalone SVG badge
   mcp-vet explain [CODE]                      List all rules (MV001–MV012) or explain one code
 
 Options:
-  --format <terminal|json|markdown|sarif>     Output format (default: terminal)
+  --format <terminal|json|markdown|sarif|svg> Output format (default: terminal; badge defaults to json)
   --max-tools <n>                             Max tools before MV012 triggers (default: 25)
   --max-tokens <n>                            Max total schema tokens before MV012 (default: 8000)
   --ignore-rule <CODE>                        Suppress a rule code (repeatable)
   --fail-on-warning                           Exit 1 on warnings in addition to errors
   --fail-on-breaking                          For \`diff\`: exit 1 if breaking schema changes exist
   --header <Name: Value>                      For \`probe-url\`: custom HTTP header (repeatable, never logged)
+  --label <TEXT>                              For \`badge\`: left badge label (default: mcp-vet)
+  --output <FILE>                             For \`badge\`: write badge payload to a file
+  --no-config                                 Ignore .mcp-vet.json and package.json "mcp-vet" defaults
   --timeout <ms>                              Timeout for live probes in ms (default: 10000)
   --top <n>                                   Max tools to list in summary (default: 10)
   -v, --version                               Print version
   -h, --help                                  Show help
 `;
 
+type OutputFormat = "terminal" | "json" | "markdown" | "sarif" | "svg";
+
 interface ParsedCliArgs {
   command: string;
   positionals: string[];
   probeCmd: string[];
-  format: "terminal" | "json" | "markdown" | "sarif";
+  format?: OutputFormat;
   maxTools?: number;
   maxTokens?: number;
   ignoreRules: string[];
   headers: Record<string, string>;
+  label: string;
+  output?: string;
+  noConfig: boolean;
   failOnWarning: boolean;
   failOnBreaking: boolean;
   timeoutMs: number;
@@ -67,9 +79,10 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     command: "",
     positionals: [],
     probeCmd,
-    format: "terminal",
     ignoreRules: [],
     headers: {},
+    label: "mcp-vet",
+    noConfig: false,
     failOnWarning: false,
     failOnBreaking: false,
     timeoutMs: 10_000,
@@ -89,9 +102,17 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       result.failOnWarning = true;
     } else if (arg === "--fail-on-breaking") {
       result.failOnBreaking = true;
+    } else if (arg === "--no-config") {
+      result.noConfig = true;
     } else if (arg === "--format") {
       const next = mainArgs[++i];
-      if (next !== "terminal" && next !== "json" && next !== "markdown" && next !== "sarif") {
+      if (
+        next !== "terminal" &&
+        next !== "json" &&
+        next !== "markdown" &&
+        next !== "sarif" &&
+        next !== "svg"
+      ) {
         throw new Error(`Invalid --format: ${next ?? "<missing>"}`);
       }
       result.format = next;
@@ -103,6 +124,14 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       result.timeoutMs = Number(mainArgs[++i]);
     } else if (arg === "--top") {
       result.top = Number(mainArgs[++i]);
+    } else if (arg === "--label") {
+      const val = mainArgs[++i];
+      if (!val) throw new Error("Missing value for --label");
+      result.label = val;
+    } else if (arg === "--output") {
+      const val = mainArgs[++i];
+      if (!val) throw new Error("Missing value for --output");
+      result.output = val;
     } else if (arg === "--ignore-rule") {
       const code = mainArgs[++i];
       if (code) result.ignoreRules.push(code);
@@ -128,7 +157,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   return result;
 }
 
-function renderReport(report: VetReport, format: ParsedCliArgs["format"], top: number): string {
+function renderReport(report: VetReport, format: Exclude<OutputFormat, "svg">, top: number): string {
   switch (format) {
     case "json":
       return renderJson(report);
@@ -198,11 +227,44 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     return parsed.failOnBreaking && diff.hasBreakingChanges ? 1 : 0;
   }
 
+  const cfg = parsed.noConfig ? {} : await loadProjectConfig();
   const vetOpts: VetOptions = {
-    maxTools: parsed.maxTools,
-    maxTotalTokens: parsed.maxTokens,
-    ignoreRules: parsed.ignoreRules,
+    maxTools: parsed.maxTools ?? cfg.maxTools,
+    maxTotalTokens: parsed.maxTokens ?? cfg.maxTotalTokens,
+    maxDescriptionTokens: cfg.maxDescriptionTokens,
+    minDescriptionChars: cfg.minDescriptionChars,
+    similarityThreshold: cfg.similarityThreshold,
+    ignoreRules: [...(cfg.ignoreRules ?? []), ...parsed.ignoreRules],
   };
+  const failOnWarning = parsed.failOnWarning || Boolean(cfg.failOnWarning);
+
+  if (parsed.command === "badge") {
+    const filePath = parsed.positionals[0];
+    if (!filePath) {
+      process.stderr.write("Usage: mcp-vet badge <tools.json> [--format json|svg] [--label TEXT] [--output FILE]\n");
+      return 2;
+    }
+    const badgeFmt = parsed.format ?? "json";
+    if (badgeFmt !== "json" && badgeFmt !== "svg") {
+      process.stderr.write(`Error: \`mcp-vet badge\` supports --format json or svg (got: ${badgeFmt})\n`);
+      return 2;
+    }
+    const tools = await loadToolsFromFile(filePath);
+    const report = vetTools(tools, { ...vetOpts, source: filePath });
+    const out = badgeFmt === "svg" ? renderBadgeSvg(report, parsed.label) : renderBadgeJson(report, parsed.label);
+    if (parsed.output) {
+      await writeFile(parsed.output, `${out}\n`, "utf8");
+    } else {
+      process.stdout.write(`${out}\n`);
+    }
+    return 0;
+  }
+
+  const reportFormat = parsed.format ?? "terminal";
+  if (reportFormat === "svg") {
+    process.stderr.write("Error: --format svg is only supported by `mcp-vet badge`.\n");
+    return 2;
+  }
 
   let report: VetReport;
   if (parsed.command === "check") {
@@ -238,11 +300,11 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     return 2;
   }
 
-  process.stdout.write(`${renderReport(report, parsed.format, parsed.top)}\n`);
+  process.stdout.write(`${renderReport(report, reportFormat, parsed.top)}\n`);
 
   const hasError = report.findings.some((f) => f.severity === "error");
   const hasWarning = report.findings.some((f) => f.severity === "warning");
-  if (hasError || (parsed.failOnWarning && hasWarning)) {
+  if (hasError || (failOnWarning && hasWarning)) {
     return 1;
   }
   return 0;
