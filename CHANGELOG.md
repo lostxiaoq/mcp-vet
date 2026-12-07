@@ -2,6 +2,13 @@
 
 All notable changes to `mcp-vet` are documented in this file.
 
+## [0.6.0] - 2026-12-07
+
+### Added
+- **OpenAI Strict Mode Audit (`MV015` & `--strict-openai`)**: Recursively inspects `inputSchema`, nested object properties, array `items`, and `anyOf`/`oneOf`/`allOf` branches for OpenAI Structured Outputs (`strict: true`) compliance — flagging missing `additionalProperties: false`, optional properties omitted from `required`, and nested `oneOf` (targeting OpenAI compatibility without falsely marking Claude or Gemini incompatible).
+- **Strict-Mode Recursive Auto-Fixer (`mcp-vet fix --strict-openai`)**: Deterministically sets `additionalProperties: false` on every object node, adds optional properties to `required` with nullable types (`[type, "null"]`), and converts nested `oneOf` to `anyOf` (idempotent and non-mutating).
+- **Config & GitHub Action Support**: Added `strictOpenAI` boolean option in `.mcp-vet.json` / `package.json` and `strict-openai` input in `action.yml`.
+
 ## [0.5.0] - 2026-12-06
 
 ### Added

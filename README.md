@@ -8,7 +8,7 @@
 
 ![mcp-vet terminal demo](assets/demo.svg)
 
-`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), or over Streamable HTTP / SSE (`probe-url`) — and checks every tool against **Anthropic Claude, OpenAI GPT, and Google Gemini** compatibility rules (`MV001`–`MV014`), plus breaking-change schema diffs (`diff`).
+`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), or over Streamable HTTP / SSE (`probe-url`) — and checks every tool against **Anthropic Claude, OpenAI GPT (including `--strict-openai` Structured Outputs), and Google Gemini** compatibility rules (`MV001`–`MV015`), plus breaking-change schema diffs (`diff`).
 
 ## Why?
 
@@ -27,7 +27,11 @@ MCP servers frequently work in one client and mysteriously fail with HTTP 400 or
 # Vet a saved MCP tools/list JSON snapshot (accepts [...], {tools:[...]}, or JSON-RPC envelope)
 npx mcp-vet check examples/sample-tools.json
 
-# Safely auto-fix unambiguous schema defects (MV002/003/004/009/010/014) — dry-run by default
+# Audit OpenAI strict mode (Structured Outputs) compatibility (MV015) and auto-fix recursively
+npx mcp-vet check tools.json --strict-openai
+npx mcp-vet fix tools.json --strict-openai --output tools.strict.json
+
+# Safely auto-fix unambiguous schema defects (MV002/003/004/009/010/014/015) — dry-run by default
 npx mcp-vet fix tools.json
 npx mcp-vet fix tools.json --output tools.fixed.json
 
@@ -69,6 +73,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
   "maxTools": 20,
   "maxTotalTokens": 6000,
   "ignoreRules": ["MV008"],
+  "strictOpenAI": false,
   "failOnWarning": false
 }
 ```
@@ -77,15 +82,16 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/mcp-vet@v0.5.0
+- uses: lostxiaoq/mcp-vet@v0.6.0
   with:
     file: examples/sample-tools.json
     max-tools: 25
     max-tokens: 8000
+    strict-openai: "false"
     fail-on-warning: "false"
 ```
 
-## Diagnostic Rules (`MV001`–`MV014`)
+## Diagnostic Rules (`MV001`–`MV015`)
 
 | Code | Severity | Providers | What it catches |
 |---|---|---|---|
@@ -103,6 +109,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 | `MV012` | Warning / Error | All | Excessive server surface (> 25 tools or > 8,000 est. schema tokens) |
 | `MV013` | Error | Claude, OpenAI, Gemini | Duplicate tool `name` registered more than once in `tools/list` |
 | `MV014` | Error | All / Gemini | Empty `enum`, `enum` value type mismatch, or non-string `enum` (rejected by Gemini) |
+| `MV015` | Error | OpenAI (`--strict-openai`) | Missing `additionalProperties: false`, optional fields absent from `required`, or nested `oneOf` |
 
 ## Library API
 
@@ -126,7 +133,7 @@ npm run build
 
 ## Companion Tools
 
-- **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** — Zero-dependency Python CLI & GitHub Action that audits hidden startup token overhead across `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc` rules, Agent Skills, and MCP configs (`CD001`–`CD010`).
+- **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** — Zero-dependency Python CLI & GitHub Action that audits hidden startup token overhead across `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc` rules, Agent Skills, and MCP configs (`CD001`–`CD011`).
 - **[`skill-vet`](https://github.com/lostxiaoq/skill-vet)** — Zero-dependency Python security scanner & quality linter for Agent Skills (`SKILL.md` & bundled scripts), catching hidden Unicode/BiDi Trojan Source, supply-chain shell risks, plaintext secrets, broken links, and trigger overlap (`SV001`–`SV010`).
 
 ## License

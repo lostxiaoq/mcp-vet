@@ -23,7 +23,7 @@ import { renderRuleDetail, renderRulesTable } from "./rules.js";
 import type { VetOptions, VetReport } from "./types.js";
 import { vetTools } from "./vet.js";
 
-const VERSION = "0.5.0";
+const VERSION = "0.6.0";
 
 const CI_WORKFLOW_SNIPPET = `name: MCP Schema Vet
 
@@ -51,12 +51,12 @@ const HELP = `mcp-vet v${VERSION} — Static & live linter for MCP server tool s
 
 Usage:
   mcp-vet check <tools.json> [options]        Vet a saved tools/list JSON file
-  mcp-vet fix <tools.json> [options]          Auto-fix safe schema defects (MV002/003/004/009/010/014)
+  mcp-vet fix <tools.json> [options]          Auto-fix safe schema defects (MV002/003/004/009/010/014/015)
   mcp-vet probe [options] -- <cmd> [args...]  Spawn a stdio MCP server and vet live tools/list
   mcp-vet probe-url <url> [options]           Probe a Streamable HTTP / SSE MCP endpoint
   mcp-vet diff <before.json> <after.json>     Detect breaking tool-schema changes & token deltas
   mcp-vet badge <tools.json> [options]        Generate a shields.io JSON or standalone SVG badge
-  mcp-vet explain [CODE]                      List all rules (MV001–MV014) or explain one code
+  mcp-vet explain [CODE]                      List all rules (MV001–MV015) or explain one code
   mcp-vet init-ci                             Print a ready-to-use GitHub Actions workflow snippet
 
 Options:
@@ -64,6 +64,7 @@ Options:
   --max-tools <n>                             Max tools before MV012 triggers (default: 25)
   --max-tokens <n>                            Max total schema tokens before MV012 (default: 8000)
   --ignore-rule <CODE>                        Suppress a rule code (repeatable)
+  --strict-openai                             Enable MV015 OpenAI strict mode (Structured Outputs) checks/fixes
   --fail-on-warning                           Exit 1 on warnings in addition to errors
   --fail-on-breaking                          For \`diff\`: exit 1 if breaking schema changes exist
   --write                                     For \`fix\`: overwrite the input file in place
@@ -94,6 +95,7 @@ interface ParsedCliArgs {
   save?: string;
   write: boolean;
   noConfig: boolean;
+  strictOpenAI: boolean;
   failOnWarning: boolean;
   failOnBreaking: boolean;
   timeoutMs: number;
@@ -116,6 +118,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     label: "mcp-vet",
     write: false,
     noConfig: false,
+    strictOpenAI: false,
     failOnWarning: false,
     failOnBreaking: false,
     timeoutMs: 10_000,
@@ -139,6 +142,8 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       result.write = true;
     } else if (arg === "--no-config") {
       result.noConfig = true;
+    } else if (arg === "--strict-openai") {
+      result.strictOpenAI = true;
     } else if (arg === "--format") {
       const next = mainArgs[++i];
       if (
@@ -287,6 +292,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     minDescriptionChars: cfg.minDescriptionChars,
     similarityThreshold: cfg.similarityThreshold,
     ignoreRules: [...(cfg.ignoreRules ?? []), ...parsed.ignoreRules],
+    strictOpenAI: parsed.strictOpenAI || Boolean(cfg.strictOpenAI),
   };
   const failOnWarning = parsed.failOnWarning || Boolean(cfg.failOnWarning);
 

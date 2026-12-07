@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { runCli } from "../src/cli.js";
 import {
   diffToolSchemas,
   extractToolsFromPayload,
@@ -19,6 +20,7 @@ import {
   renderFixSummary,
   renderHtml,
   renderMarkdown,
+  renderRuleDetail,
   renderSarif,
   renderTerminal,
   sanitizeUrlForDisplay,
@@ -580,5 +582,126 @@ rl.on("line", (line) => {
     assert.ok(doc.includes("MV004"));
     // Exactly one real </script> tag (the template's own closing script)
     assert.equal(doc.split("</script>").length - 1, 1);
+  });
+
+  it("audits and deterministically auto-fixes MV015 OpenAI strict mode recursively", () => {
+    const tools: McpToolDefinition[] = [
+      {
+        name: "search_tickets",
+        description: "Search support tickets with structured filters and optional pagination.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "Full-text search query." },
+            filters: {
+              type: "object",
+              description: "Optional nested filter criteria.",
+              properties: {
+                status: { type: "string", description: "Ticket status." },
+                assignee: { type: "string", description: "Optional assignee handle." },
+              },
+              required: ["status"],
+            },
+            rows: {
+              type: "array",
+              description: "Batch of row filters.",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string", description: "Row identifier." },
+                },
+              },
+            },
+            selector: {
+              description: "Union selector using oneOf.",
+              oneOf: [{ type: "string" }, { type: "integer" }],
+            },
+          },
+          required: ["query"],
+        },
+      },
+    ];
+
+    // Disabled by default: normal schema passes Grade A across all providers
+    const defaultReport = vetTools(tools);
+    assert.equal(defaultReport.findings.length, 0);
+    assert.equal(defaultReport.grade, "A");
+
+    // Enabled with strictOpenAI: flags MV015 for OpenAI only, leaving Claude & Gemini compatible
+    const strictReport = vetTools(tools, { strictOpenAI: true });
+    const mv015 = strictReport.findings.filter((f) => f.code === "MV015");
+    assert.ok(mv015.length >= 6, `Expected >=6 MV015 findings, got ${mv015.length}`);
+    assert.equal(strictReport.providers.openai.compatible, false);
+    assert.equal(strictReport.providers.claude.compatible, true);
+    assert.equal(strictReport.providers.gemini.compatible, true);
+
+    // Auto-fix with strictOpenAI repairs every object node, optional field, and nested oneOf
+    const fixed = fixToolSchemas(tools, { strictOpenAI: true });
+    assert.equal(fixed.afterReport.providers.openai.compatible, true);
+    assert.equal(fixed.afterReport.findings.length, 0);
+    assert.equal(fixed.afterReport.grade, "A");
+
+    const fixedSchema = fixed.fixedTools[0]?.inputSchema as Record<string, unknown>;
+    assert.equal(fixedSchema.additionalProperties, false);
+    assert.deepEqual(fixedSchema.required, ["query", "filters", "rows", "selector"]);
+    const props = fixedSchema.properties as Record<string, Record<string, unknown>>;
+    assert.deepEqual(props.filters?.type, ["object", "null"]);
+    assert.equal(props.filters?.additionalProperties, false);
+    assert.deepEqual(props.filters?.required, ["status", "assignee"]);
+    assert.ok("anyOf" in (props.selector ?? {}) && !("oneOf" in (props.selector ?? {})));
+
+    // Second pass is 100% idempotent
+    const secondPass = fixToolSchemas(fixed.fixedTools, { strictOpenAI: true });
+    assert.equal(secondPass.appliedFixes.length, 0);
+    assert.equal(secondPass.afterReport.findings.length, 0);
+  });
+
+  it("supports --strict-openai CLI flag, .mcp-vet.json strictOpenAI, and explain MV015", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mcp-vet-strict-"));
+    try {
+      const toolsPath = join(dir, "tools.json");
+      const outPath = join(dir, "tools.fixed.json");
+      await writeFile(
+        toolsPath,
+        JSON.stringify([
+          {
+            name: "fetch_invoice",
+            description: "Fetch a single billing invoice by unique invoice identifier.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                invoice_id: { type: "string", description: "Unique invoice ID." },
+                include_pdf: { type: "boolean", description: "Optional PDF flag." },
+              },
+              required: ["invoice_id"],
+            },
+          },
+        ]),
+        "utf8",
+      );
+
+      // CLI check --strict-openai exits 1 due to MV015
+      const checkCode = await runCli(["check", toolsPath, "--strict-openai", "--format", "json"]);
+      assert.equal(checkCode, 1);
+
+      // CLI fix --strict-openai --output writes clean strict-mode snapshot
+      const fixCode = await runCli(["fix", toolsPath, "--strict-openai", "--output", outPath]);
+      assert.equal(fixCode, 0);
+
+      // Fixed snapshot passes --strict-openai with exit code 0
+      const recheckCode = await runCli(["check", outPath, "--strict-openai"]);
+      assert.equal(recheckCode, 0);
+
+      // Config loader reads strictOpenAI from .mcp-vet.json
+      await writeFile(join(dir, ".mcp-vet.json"), JSON.stringify({ strictOpenAI: true }), "utf8");
+      const cfg = await loadProjectConfig(dir);
+      assert.equal(cfg.strictOpenAI, true);
+
+      // explain MV015 succeeds
+      const detail = renderRuleDetail("MV015");
+      assert.ok(detail && detail.includes("OpenAI strict mode"));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

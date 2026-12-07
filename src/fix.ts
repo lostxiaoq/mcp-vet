@@ -152,6 +152,114 @@ function fixNestedSchema(
   }
 }
 
+function isObjectSchemaNode(schema: Record<string, unknown>): boolean {
+  const t = schema.type;
+  return (
+    t === "object" ||
+    (Array.isArray(t) && t.includes("object")) ||
+    isPlainObject(schema.properties)
+  );
+}
+
+function makeNullableType(propSchema: Record<string, unknown>): boolean {
+  if (typeof propSchema.type === "string" && propSchema.type !== "null") {
+    propSchema.type = [propSchema.type, "null"];
+    return true;
+  }
+  if (Array.isArray(propSchema.type) && !propSchema.type.includes("null")) {
+    propSchema.type = [...propSchema.type, "null"];
+    return true;
+  }
+  return false;
+}
+
+function fixOpenAIStrictSchema(
+  toolName: string,
+  nodePath: string,
+  schema: Record<string, unknown>,
+  applied: AppliedFix[],
+  isRoot: boolean,
+): void {
+  const propField = isRoot ? undefined : nodePath;
+  const loc = isRoot ? "inputSchema" : `\`${nodePath}\``;
+
+  if (!isRoot && "oneOf" in schema && !("anyOf" in schema)) {
+    schema.anyOf = schema.oneOf;
+    delete schema.oneOf;
+    applied.push({
+      code: "MV015",
+      tool: toolName,
+      property: propField,
+      description: `Converted \`oneOf\` to \`anyOf\` on ${loc} for OpenAI strict mode.`,
+    });
+  }
+
+  if (isObjectSchemaNode(schema)) {
+    if (schema.additionalProperties !== false) {
+      schema.additionalProperties = false;
+      applied.push({
+        code: "MV015",
+        tool: toolName,
+        property: propField,
+        description: `Set \`additionalProperties: false\` on ${loc} for OpenAI strict mode.`,
+      });
+    }
+
+    if (isPlainObject(schema.properties)) {
+      const existingReq = Array.isArray(schema.required)
+        ? schema.required.filter((r): r is string => typeof r === "string")
+        : [];
+      const reqSet = new Set(existingReq);
+      const added: string[] = [];
+
+      for (const [childKey, childSchema] of Object.entries(schema.properties)) {
+        if (!reqSet.has(childKey)) {
+          existingReq.push(childKey);
+          reqSet.add(childKey);
+          added.push(childKey);
+          if (isPlainObject(childSchema)) {
+            makeNullableType(childSchema);
+          }
+        }
+      }
+
+      if (added.length > 0) {
+        schema.required = existingReq;
+        applied.push({
+          code: "MV015",
+          tool: toolName,
+          property: propField,
+          description: `Added optional property(ies) ${added.map((k) => `\`${k}\``).join(", ")} to \`required\` (made nullable) on ${loc}.`,
+        });
+      }
+
+      for (const [childKey, childSchema] of Object.entries(schema.properties)) {
+        if (isPlainObject(childSchema)) {
+          const childPath = isRoot ? childKey : `${nodePath}.${childKey}`;
+          fixOpenAIStrictSchema(toolName, childPath, childSchema, applied, false);
+        }
+      }
+    }
+  }
+
+  if (isPlainObject(schema.items)) {
+    fixOpenAIStrictSchema(toolName, isRoot ? "[]" : `${nodePath}[]`, schema.items, applied, false);
+  }
+
+  for (const branchKey of ["anyOf", "allOf"] as const) {
+    const branches = schema[branchKey];
+    if (Array.isArray(branches)) {
+      for (let i = 0; i < branches.length; i++) {
+        const branch = branches[i];
+        if (isPlainObject(branch)) {
+          const branchPath = isRoot ? `${branchKey}[${i}]` : `${nodePath}.${branchKey}[${i}]`;
+          fixOpenAIStrictSchema(toolName, branchPath, branch, applied, false);
+        }
+      }
+    }
+  }
+}
+
 /**
  * Deterministically auto-fix safe, unambiguous MCP tool-schema defects
  * (`MV002`, `MV003`, `MV004`, `MV009`, `MV010`, `MV014`) without renaming tools
@@ -220,6 +328,11 @@ export function fixToolSchemas(
           fixNestedSchema(name, propName, rawProp, appliedFixes);
         }
       }
+    }
+
+    // MV015: Opt-in OpenAI strict mode fixes
+    if (options.strictOpenAI && schema.type === "object") {
+      fixOpenAIStrictSchema(name, "$", schema, appliedFixes, true);
     }
 
     // MV009: Add safety annotations to mutating/destructive tools

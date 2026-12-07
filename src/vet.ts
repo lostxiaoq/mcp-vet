@@ -163,6 +163,99 @@ function inspectNestedSchemas(
   }
 }
 
+function isObjectSchemaNode(schema: Record<string, unknown>): boolean {
+  const t = schema.type;
+  return (
+    t === "object" ||
+    (Array.isArray(t) && t.includes("object")) ||
+    isPlainObject(schema.properties)
+  );
+}
+
+function inspectOpenAIStrict(
+  toolName: string,
+  nodePath: string,
+  schema: Record<string, unknown>,
+  findings: Finding[],
+  isRoot: boolean,
+): void {
+  const loc = isRoot ? "inputSchema" : `\`${nodePath}\``;
+  const propField = isRoot ? undefined : nodePath;
+
+  if (!isRoot && "oneOf" in schema) {
+    findings.push({
+      code: "MV015",
+      severity: "error",
+      title: "Schema violates OpenAI strict mode (Structured Outputs)",
+      message: `Tool \`${toolName}\` ${loc} uses \`oneOf\`, which OpenAI strict mode rejects (use \`anyOf\` instead).`,
+      suggestion: `Replace \`oneOf\` with \`anyOf\` on ${loc} for OpenAI strict mode compatibility.`,
+      tool: toolName,
+      property: propField,
+      providers: ["openai"],
+    });
+  }
+
+  if (isObjectSchemaNode(schema)) {
+    if (schema.additionalProperties !== false) {
+      findings.push({
+        code: "MV015",
+        severity: "error",
+        title: "Schema violates OpenAI strict mode (Structured Outputs)",
+        message: `Tool \`${toolName}\` ${loc} omits \`additionalProperties: false\` required by OpenAI strict mode.`,
+        suggestion: `Set \`"additionalProperties": false\` on ${loc} (or run \`mcp-vet fix --strict-openai\`).`,
+        tool: toolName,
+        property: propField,
+        providers: ["openai"],
+      });
+    }
+
+    if (isPlainObject(schema.properties)) {
+      const reqSet = new Set(
+        Array.isArray(schema.required)
+          ? schema.required.filter((r): r is string => typeof r === "string")
+          : [],
+      );
+      const missingReq = Object.keys(schema.properties).filter((k) => !reqSet.has(k));
+      if (missingReq.length > 0) {
+        findings.push({
+          code: "MV015",
+          severity: "error",
+          title: "Schema violates OpenAI strict mode (Structured Outputs)",
+          message: `Tool \`${toolName}\` ${loc} has optional property(ies) missing from \`required\`: ${missingReq.map((k) => `\`${k}\``).join(", ")}.`,
+          suggestion: `Include every property in \`required\` on ${loc} and use nullable types (e.g. \`["string", "null"]\`) for optional fields.`,
+          tool: toolName,
+          property: propField,
+          providers: ["openai"],
+        });
+      }
+
+      for (const [childKey, childSchema] of Object.entries(schema.properties)) {
+        if (isPlainObject(childSchema)) {
+          const childPath = isRoot ? childKey : `${nodePath}.${childKey}`;
+          inspectOpenAIStrict(toolName, childPath, childSchema, findings, false);
+        }
+      }
+    }
+  }
+
+  if (isPlainObject(schema.items)) {
+    inspectOpenAIStrict(toolName, isRoot ? "[]" : `${nodePath}[]`, schema.items, findings, false);
+  }
+
+  for (const branchKey of ["anyOf", "oneOf", "allOf"] as const) {
+    const branches = schema[branchKey];
+    if (Array.isArray(branches)) {
+      for (let i = 0; i < branches.length; i++) {
+        const branch = branches[i];
+        if (isPlainObject(branch)) {
+          const branchPath = isRoot ? `${branchKey}[${i}]` : `${nodePath}.${branchKey}[${i}]`;
+          inspectOpenAIStrict(toolName, branchPath, branch, findings, false);
+        }
+      }
+    }
+  }
+}
+
 function gradeFromScore(score: number): VetReport["grade"] {
   if (score >= 90) return "A";
   if (score >= 80) return "B";
@@ -182,6 +275,7 @@ export function vetTools(tools: readonly McpToolDefinition[], options: VetOption
   const maxDescriptionTokens = options.maxDescriptionTokens ?? 350;
   const minDescriptionChars = options.minDescriptionChars ?? 20;
   const similarityThreshold = options.similarityThreshold ?? 0.72;
+  const strictOpenAI = Boolean(options.strictOpenAI);
   const ignored = new Set((options.ignoreRules ?? []).map((r) => r.toUpperCase()));
 
   const findings: Finding[] = [];
@@ -284,6 +378,11 @@ export function vetTools(tools: readonly McpToolDefinition[], options: VetOption
           });
         }
       }
+    }
+
+    // MV015: Opt-in OpenAI strict mode (Structured Outputs) audit
+    if (strictOpenAI && schema && schema.type === "object") {
+      inspectOpenAIStrict(name, "$", schema, findings, true);
     }
 
     // Property-level checks: MV004, MV008, MV010, MV014

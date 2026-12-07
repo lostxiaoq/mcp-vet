@@ -26,6 +26,10 @@ inputs:
     description: "Fail the step when any warning-level finding exists."
     required: false
     default: "false"
+  strict-openai:
+    description: "Enable MV015 OpenAI strict mode (Structured Outputs) schema audit."
+    required: false
+    default: "false"
   write-summary:
     description: "Append Markdown report to GITHUB_STEP_SUMMARY."
     required: false
@@ -63,6 +67,7 @@ runs:
         MV_MAX_TOOLS: ${{ inputs.max-tools }}
         MV_MAX_TOKENS: ${{ inputs.max-tokens }}
         MV_FAIL_ON_WARNING: ${{ inputs.fail-on-warning }}
+        MV_STRICT_OPENAI: ${{ inputs.strict-openai }}
         MV_WRITE_SUMMARY: ${{ inputs.write-summary }}
       run: |
         set -euo pipefail
@@ -73,6 +78,9 @@ runs:
         COMMON_ARGS=(--max-tools "${MV_MAX_TOOLS}" --max-tokens "${MV_MAX_TOKENS}")
         if [ "${MV_FAIL_ON_WARNING}" = "true" ]; then
           COMMON_ARGS+=(--fail-on-warning)
+        fi
+        if [ "${MV_STRICT_OPENAI}" = "true" ]; then
+          COMMON_ARGS+=(--strict-openai)
         fi
 
         JSON_OUT="$(mktemp)"

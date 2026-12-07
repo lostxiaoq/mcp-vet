@@ -123,6 +123,14 @@ export const RULE_CATALOG: readonly RuleSpec[] = [
     providers: ["claude", "openai", "gemini"],
     remediation: "Ensure `enum` is non-empty, matches `type`, and uses string values when targeting Google Gemini.",
   },
+  {
+    code: "MV015",
+    defaultSeverity: "error",
+    title: "Schema violates OpenAI strict mode (Structured Outputs)",
+    summary: "Under --strict-openai, every object schema must set additionalProperties: false, list all properties in required, and avoid nested oneOf.",
+    providers: ["openai"],
+    remediation: "Set `additionalProperties: false` on every object schema, include all properties in `required` (using nullable types for optional fields), and replace `oneOf` with `anyOf`, or run `mcp-vet fix --strict-openai`.",
+  },
 ] as const;
 
 export const RULES_BY_CODE: ReadonlyMap<string, RuleSpec> = new Map(

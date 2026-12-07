@@ -20,6 +20,7 @@ function parseConfigObject(raw: Record<string, unknown>, sourcePath: string): Pr
   if (typeof raw.minDescriptionChars === "number") cfg.minDescriptionChars = raw.minDescriptionChars;
   if (typeof raw.similarityThreshold === "number") cfg.similarityThreshold = raw.similarityThreshold;
   if (typeof raw.failOnWarning === "boolean") cfg.failOnWarning = raw.failOnWarning;
+  if (typeof raw.strictOpenAI === "boolean") cfg.strictOpenAI = raw.strictOpenAI;
   if (Array.isArray(raw.ignoreRules)) {
     cfg.ignoreRules = raw.ignoreRules.filter((v): v is string => typeof v === "string");
   }

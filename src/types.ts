@@ -70,4 +70,5 @@ export interface VetOptions {
   minDescriptionChars?: number;
   similarityThreshold?: number;
   ignoreRules?: string[];
+  strictOpenAI?: boolean;
 }
