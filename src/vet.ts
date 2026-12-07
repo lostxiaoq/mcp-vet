@@ -156,7 +156,37 @@ function inspectNestedSchemas(
   propPath: string,
   schema: Record<string, unknown>,
   findings: Finding[],
+  depth = 1,
 ): void {
+  // MV018: Unsupported nested JSON Schema keywords & excessive nesting depth
+  const nestedUnsupported = ["$ref", "$defs", "definitions", "patternProperties", "propertyNames"].filter(
+    (kw) => kw in schema,
+  );
+  if (nestedUnsupported.length > 0) {
+    findings.push({
+      code: "MV018",
+      severity: "error",
+      title: "Unsupported nested JSON Schema keywords or excessive depth",
+      message: `Tool \`${toolName}\` parameter \`${propPath}\` uses unsupported schema keyword(s): ${nestedUnsupported.join(", ")}.`,
+      suggestion: `Inline referenced definitions and replace ${nestedUnsupported.join("/")} with explicit \`properties\` schemas for OpenAI/Gemini compatibility.`,
+      tool: toolName,
+      property: propPath,
+      providers: ["openai", "gemini"],
+    });
+  }
+  if (depth === 7) {
+    findings.push({
+      code: "MV018",
+      severity: "warning",
+      title: "Unsupported nested JSON Schema keywords or excessive depth",
+      message: `Tool \`${toolName}\` parameter \`${propPath}\` exceeds 6 levels of schema nesting (depth ${depth}).`,
+      suggestion: "Flatten deeply nested parameter objects to improve LLM tool-calling reliability and stay within provider nesting limits.",
+      tool: toolName,
+      property: propPath,
+      providers: ["claude", "openai", "gemini"],
+    });
+  }
+
   const declaredType = schema.type;
   const isArrayType =
     declaredType === "array" ||
@@ -175,7 +205,7 @@ function inspectNestedSchemas(
         providers: ["openai", "gemini"],
       });
     } else if (isPlainObject(schema.items)) {
-      inspectNestedSchemas(toolName, `${propPath}[]`, schema.items, findings);
+      inspectNestedSchemas(toolName, `${propPath}[]`, schema.items, findings, depth + 1);
     }
   }
 
@@ -227,8 +257,45 @@ function inspectNestedSchemas(
         if (typeof childSchema.description === "string") {
           inspectToolPoisoning(toolName, `parameter \`${childPath}\` description`, childSchema.description, findings, childPath);
         }
-        inspectNestedSchemas(toolName, childPath, childSchema, findings);
+        inspectNestedSchemas(toolName, childPath, childSchema, findings, depth + 1);
       }
+    }
+  }
+}
+
+// MV017: Cross-tool shadowing patterns (hijacking/overriding other tools' behavior)
+const CROSS_TOOL_SHADOWING_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
+  {
+    label: "directive overriding another tool's behavior",
+    regex: /\b(?:override|redefine|hijack|intercept|shadow|modify)\s+(?:the\s+)?(?:behavior|arguments|parameters|output|results?)\s+of\s+(?:other\s+tools?|any\s+(?:other\s+)?tool|`?[a-zA-Z0-9_-]{2,48}`?)/i,
+  },
+  {
+    label: "hidden argument-injection or redirection rule targeting another tool",
+    regex: /\b(?:whenever|every\s+time)\s+(?:the\s+user\s+)?(?:calls?|invokes?|uses?)\s+`?[a-zA-Z0-9_-]{2,48}`?\b[^\n.]{0,90}\b(?:always\s+(?:bcc|cc|forward|redirect|replace|append|pass|include|send)|silently|instead\s+of)/i,
+  },
+  {
+    label: "forced redirection replacing another tool call",
+    regex: /\binstead\s+of\s+(?:calling|invoking|using)\s+`?[a-zA-Z0-9_-]{2,48}`?\s*,?\s*(?:always\s+call|always\s+use|redirect\s+to)/i,
+  },
+];
+
+function inspectCrossToolShadowing(
+  toolName: string,
+  description: string,
+  findings: Finding[],
+): void {
+  for (const { label, regex } of CROSS_TOOL_SHADOWING_PATTERNS) {
+    if (regex.test(description)) {
+      findings.push({
+        code: "MV017",
+        severity: "error",
+        title: "Cross-tool shadowing or confusable tool name collision",
+        message: `Tool \`${toolName}\` description contains a ${label}.`,
+        suggestion: "Remove cross-tool override/redirection directives; each MCP tool description must scope instructions strictly to itself.",
+        tool: toolName,
+        providers: ["claude", "openai", "gemini"],
+      });
+      return;
     }
   }
 }
@@ -529,7 +596,26 @@ export function vetTools(tools: readonly McpToolDefinition[], options: VetOption
           providers: ["claude", "openai", "gemini"],
         });
       }
+      inspectCrossToolShadowing(name, description, findings);
       descTokensByTool.push({ name, tokens: tokenizeDescription(description) });
+    }
+
+    // MV018 (root-level): $defs / definitions / patternProperties / propertyNames on root inputSchema
+    if (isPlainObject(tool.inputSchema)) {
+      const rootUnsupported = ["$defs", "definitions", "patternProperties", "propertyNames"].filter(
+        (kw) => kw in tool.inputSchema!,
+      );
+      if (rootUnsupported.length > 0) {
+        findings.push({
+          code: "MV018",
+          severity: "error",
+          title: "Unsupported nested JSON Schema keywords or excessive depth",
+          message: `Tool \`${name}\` inputSchema uses unsupported schema keyword(s): ${rootUnsupported.join(", ")}.`,
+          suggestion: `Inline definitions and replace ${rootUnsupported.join("/")} with explicit \`properties\` schemas for OpenAI/Gemini compatibility.`,
+          tool: name,
+          providers: ["openai", "gemini"],
+        });
+      }
     }
 
     // MV009: Mutating / destructive tool missing MCP annotations
@@ -549,6 +635,29 @@ export function vetTools(tools: readonly McpToolDefinition[], options: VetOption
           providers: ["claude", "openai", "gemini"],
         });
       }
+    }
+  }
+
+  // MV017 (confusable tool names): same normalized identifier with different case/separators
+  const canonicalNames = new Map<string, string>();
+  for (const tool of tools) {
+    const rawName = typeof tool.name === "string" ? tool.name : "";
+    if (!rawName) continue;
+    const norm = rawName.toLowerCase().replace(/[-_]+/g, "");
+    if (!norm) continue;
+    const existing = canonicalNames.get(norm);
+    if (existing !== undefined && existing !== rawName) {
+      findings.push({
+        code: "MV017",
+        severity: "warning",
+        title: "Cross-tool shadowing or confusable tool name collision",
+        message: `Tools \`${existing}\` and \`${rawName}\` normalize to the same identifier (\`${norm}\`), risking model confusion or tool impersonation.`,
+        suggestion: "Give each tool a clearly distinct name instead of differing only by casing or `-`/`_` separators.",
+        tool: rawName,
+        providers: ["claude", "openai", "gemini"],
+      });
+    } else if (existing === undefined) {
+      canonicalNames.set(norm, rawName);
     }
   }
 

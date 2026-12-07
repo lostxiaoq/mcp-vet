@@ -139,6 +139,22 @@ export const RULE_CATALOG: readonly RuleSpec[] = [
     providers: ["claude", "openai", "gemini"],
     remediation: "Audit the MCP server source immediately; strip hidden Unicode/directive tags and refuse untrusted servers that instruct agents to hide actions or read credential files.",
   },
+  {
+    code: "MV017",
+    defaultSeverity: "error",
+    title: "Cross-tool shadowing or confusable tool name collision",
+    summary: "A tool description attempts to override/redirect calls to another tool, or two tools differ only by casing or `-`/`_` separators.",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Scope each tool description strictly to its own behavior and give every tool a clearly distinct canonical name.",
+  },
+  {
+    code: "MV018",
+    defaultSeverity: "error",
+    title: "Unsupported nested JSON Schema keywords or excessive depth",
+    summary: "Schema uses `$ref`, `$defs`, `definitions`, `patternProperties`, or `propertyNames` rejected by Gemini/OpenAI, or exceeds 6 levels of object/array nesting.",
+    providers: ["openai", "gemini"],
+    remediation: "Inline `$defs`/`$ref` definitions, replace `patternProperties`/`propertyNames` with explicit `properties`, and flatten schemas deeper than 6 levels.",
+  },
 ] as const;
 
 export const RULES_BY_CODE: ReadonlyMap<string, RuleSpec> = new Map(

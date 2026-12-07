@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdir, writeFile } from "node:fs/promises";
+import { access, mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { renderBadgeJson, renderBadgeSvg } from "./badge.js";
 import { loadProjectConfig } from "./config.js";
@@ -33,7 +33,7 @@ import { renderRuleDetail, renderRulesTable } from "./rules.js";
 import type { VetOptions, VetReport } from "./types.js";
 import { vetTools } from "./vet.js";
 
-const VERSION = "0.7.0";
+const VERSION = "0.8.0";
 
 const CI_WORKFLOW_SNIPPET = `name: MCP Schema Vet
 
@@ -68,7 +68,8 @@ Usage:
   mcp-vet lock <tools.json> [options]         Generate SHA-256 lockfile to prevent MCP rug-pulls
   mcp-vet verify <tools.json> [options]       Verify snapshot or live server against SHA-256 lockfile
   mcp-vet badge <tools.json> [options]        Generate a shields.io JSON or standalone SVG badge
-  mcp-vet explain [CODE]                      List all rules (MV001–MV016) or explain one code
+  mcp-vet explain [CODE]                      List all rules (MV001–MV018) or explain one code
+  mcp-vet init [tools.json] [options]         Generate a calibrated .mcp-vet.json config file
   mcp-vet init-ci                             Print a ready-to-use GitHub Actions workflow snippet
 
 Options:
@@ -87,6 +88,8 @@ Options:
   --save <FILE>                               For \`probe\` / \`probe-url\`: save canonical tools/list snapshot JSON
   --label <TEXT>                              For \`badge\`: left badge label (default: mcp-vet)
   --no-config                                 Ignore .mcp-vet.json and package.json "mcp-vet" defaults
+  --headroom <pct>                            For \`init\`: percentage headroom above measured tokens (default: 15)
+  --force                                     For \`init\`: overwrite existing .mcp-vet.json
   --timeout <ms>                              Timeout for live probes in ms (default: 10000)
   --top <n>                                   Max tools to list in summary (default: 10)
   -v, --version                               Print version
@@ -115,6 +118,8 @@ interface ParsedCliArgs {
   failOnWarning: boolean;
   failOnBreaking: boolean;
   timeoutMs: number;
+  headroom: number;
+  force: boolean;
   top: number;
   help: boolean;
   version: boolean;
@@ -138,6 +143,8 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     failOnWarning: false,
     failOnBreaking: false,
     timeoutMs: 10_000,
+    headroom: 15,
+    force: false,
     top: 10,
     help: false,
     version: false,
@@ -160,6 +167,10 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       result.noConfig = true;
     } else if (arg === "--strict-openai") {
       result.strictOpenAI = true;
+    } else if (arg === "--force") {
+      result.force = true;
+    } else if (arg === "--headroom") {
+      result.headroom = Number(mainArgs[++i]);
     } else if (arg === "--format") {
       const next = mainArgs[++i];
       if (
@@ -266,6 +277,46 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 
   if (parsed.command === "init-ci") {
     process.stdout.write(CI_WORKFLOW_SNIPPET);
+    return 0;
+  }
+
+  if (parsed.command === "init") {
+    const dest = parsed.output ?? ".mcp-vet.json";
+    let exists = false;
+    try {
+      await access(dest);
+      exists = true;
+    } catch {
+      exists = false;
+    }
+    if (exists && !parsed.force) {
+      process.stderr.write(`Refusing to overwrite existing ${dest}. Pass --force to replace it.\n`);
+      return 1;
+    }
+    let maxTools = 25;
+    let maxTotalTokens = 8000;
+    let measuredNote = "default limits";
+    const snapshotPath = parsed.positionals[0];
+    if (snapshotPath) {
+      const tools = await loadToolsFromFile(snapshotPath);
+      const baseline = vetTools(tools, { source: snapshotPath });
+      const headroomPct = Number.isFinite(parsed.headroom) ? Math.max(0, parsed.headroom) : 15;
+      maxTools = Math.max(10, baseline.toolCount + 3);
+      const rawCap = Math.ceil(baseline.totalEstimatedTokens * (1 + headroomPct / 100));
+      maxTotalTokens = Math.max(2000, Math.ceil(rawCap / 500) * 500);
+      measuredNote = `calibrated from ${baseline.toolCount} tool(s), ~${baseline.totalEstimatedTokens} tok (+${headroomPct}%)`;
+    }
+    const configObj = {
+      maxTools,
+      maxTotalTokens,
+      strictOpenAI: parsed.strictOpenAI,
+      failOnWarning: parsed.failOnWarning,
+      ignoreRules: parsed.ignoreRules,
+    };
+    await writeTextOutput(dest, JSON.stringify(configObj, null, 2));
+    process.stdout.write(
+      `Wrote ${dest} (${measuredNote} -> maxTools=${maxTools}, maxTotalTokens=${maxTotalTokens}).\n`,
+    );
     return 0;
   }
 

@@ -8,7 +8,7 @@
 
 ![mcp-vet terminal demo](assets/demo.svg)
 
-`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), or over Streamable HTTP / SSE (`probe-url`) — and checks every tool against **Anthropic Claude, OpenAI GPT (including `--strict-openai` Structured Outputs), and Google Gemini** compatibility & tool-poisoning security rules (`MV001`–`MV016`), plus breaking-change schema diffs (`diff`) and SHA-256 rug-pull integrity lockfiles (`lock` / `verify`).
+`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), or over Streamable HTTP / SSE (`probe-url`) — and checks every tool against **Anthropic Claude, OpenAI GPT (including `--strict-openai` Structured Outputs), and Google Gemini** compatibility & tool-poisoning security rules (`MV001`–`MV018`), plus breaking-change schema diffs (`diff`), calibrated config generation (`init`), and SHA-256 rug-pull integrity lockfiles (`lock` / `verify`).
 
 ## Why?
 
@@ -65,6 +65,9 @@ npx mcp-vet check tools.json --format sarif > mcp-vet.sarif
 npx mcp-vet explain
 npx mcp-vet explain MV014
 
+# Generate a calibrated .mcp-vet.json config from an existing tools/list snapshot
+npx mcp-vet init examples/sample-tools.json --headroom 15
+
 # Print a ready-to-use GitHub Actions workflow snippet
 npx mcp-vet init-ci
 ```
@@ -87,7 +90,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/mcp-vet@v0.7.0
+- uses: lostxiaoq/mcp-vet@v0.8.0
   with:
     file: examples/sample-tools.json
     max-tools: 25
@@ -96,7 +99,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
     fail-on-warning: "false"
 ```
 
-## Diagnostic Rules (`MV001`–`MV016`)
+## Diagnostic Rules (`MV001`–`MV018`)
 
 | Code | Severity | Providers | What it catches |
 |---|---|---|---|
@@ -116,6 +119,8 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 | `MV014` | Error | All / Gemini | Empty `enum`, `enum` value type mismatch, or non-string `enum` (rejected by Gemini) |
 | `MV015` | Error | OpenAI (`--strict-openai`) | Missing `additionalProperties: false`, optional fields absent from `required`, or nested `oneOf` |
 | `MV016` | Error | Claude, OpenAI, Gemini | Suspected MCP tool poisoning (hidden Unicode/BiDi, `<IMPORTANT>`/`<SYSTEM>` tags, stealth or credential-file exfiltration directives) |
+| `MV017` | Error / Warning | Claude, OpenAI, Gemini | Cross-tool shadowing (overriding/redirecting another tool) or confusable tool name collision (`read_file` vs `read-file`) |
+| `MV018` | Error / Warning | OpenAI, Gemini / All | Unsupported nested `$ref`/`$defs`/`definitions`/`patternProperties`/`propertyNames` keywords or schema nesting deeper than 6 levels |
 
 ## Library API
 
@@ -139,8 +144,8 @@ npm run build
 
 ## Companion Tools
 
-- **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** — Zero-dependency Python CLI & GitHub Action that audits hidden startup token overhead across `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc` rules, Agent Skills, and MCP configs (`CD001`–`CD011`).
-- **[`skill-vet`](https://github.com/lostxiaoq/skill-vet)** — Zero-dependency Python security scanner & quality linter for Agent Skills (`SKILL.md` & bundled scripts), catching hidden Unicode/BiDi Trojan Source, supply-chain shell risks, plaintext secrets, broken links, and trigger overlap (`SV001`–`SV010`).
+- **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** — Zero-dependency Python CLI & GitHub Action (`v1.0.0`) that audits hidden startup token overhead, Trojan Source, and mirror drift across `CLAUDE.md`, `AGENTS.md`, Cursor rules, Skills, and MCP configs (`CD001`–`CD013`).
+- **[`skill-vet`](https://github.com/lostxiaoq/skill-vet)** — Zero-dependency Python security scanner, auto-fixer, lockfile verifier, & scaffolder for Agent Skills (`SKILL.md` & bundled scripts), catching hidden Unicode/BiDi Trojan Source, supply-chain shell/script risks, symlink escapes, plaintext secrets, and trigger overlap (`SV001`–`SV012`).
 
 ## License
 

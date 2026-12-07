@@ -2,6 +2,13 @@
 
 All notable changes to `mcp-vet` are documented in this file.
 
+## [0.8.0] - 2026-12-07
+
+### Added
+- **Cross-Tool Shadowing & Confusable Name Audit (`MV017`)**: Flags MCP tool descriptions that attempt to override, intercept, or redirect calls to another tool (ERROR) as well as confusable tool names differing only by casing or `-`/`_` separators (WARNING, e.g., `read_file` vs `read-file`).
+- **Nested Schema Compatibility & Depth Audit (`MV018`)**: Recursively catches `$ref`, `$defs`, `definitions`, `patternProperties`, and `propertyNames` keywords rejected by Google Gemini and OpenAI (ERROR, complementing top-level `MV005`), plus deeply nested object/array schemas exceeding 6 levels (WARNING).
+- **Calibrated Config Generator (`mcp-vet init`)**: Generates `.mcp-vet.json` from a saved `tools/list` snapshot (calibrating `maxTools` and `maxTotalTokens` with configurable `--headroom` percentage and `--strict-openai`) or recommended defaults; refuses to overwrite an existing config unless `--force` is passed.
+
 ## [0.7.0] - 2026-12-07
 
 ### Added
