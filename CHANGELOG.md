@@ -2,6 +2,11 @@
 
 All notable changes to `mcp-vet` are documented in this file.
 
+## [1.1.0] - 2026-12-07
+
+### Added
+- **Cycle-Safe `$defs` / `definitions` `$ref` Auto-Inliner (`mcp-vet fix`, `MV018`)**: Deterministically resolves and inlines local JSON Pointer `$ref`s (`#/$defs/...`, `#/definitions/...`) across `properties`, `items`, and `anyOf`/`oneOf`/`allOf` branches (preserving referring-node `description` overrides), removes the resolved `$defs`/`definitions` block once all refs are eliminated, and safely guards against circular `$ref` graphs without corrupting the schema. Pairs seamlessly with `--strict-openai` so Pydantic/Zod-generated MCP schemas become instantly Claude-, OpenAI-, and Gemini-compatible.
+
 ## [1.0.0] - 2026-12-07
 
 ### Added

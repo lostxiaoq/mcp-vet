@@ -1123,4 +1123,83 @@ rl.on("line", (line) => {
       await srvB.close();
     }
   });
+
+  it("auto-inlines local $defs/$ref pointers (MV018) safely while guarding circular refs", () => {
+    const tools: McpToolDefinition[] = [
+      {
+        name: "create_ticket",
+        description: "Create a project issue ticket with structured assignee and labels.",
+        inputSchema: {
+          type: "object",
+          $defs: {
+            UserRef: {
+              type: "object",
+              properties: {
+                id: { type: "string", description: "User ID." },
+              },
+              required: ["id"],
+            },
+            LabelTag: { type: "string", description: "Label name." },
+          },
+          properties: {
+            assignee: {
+              $ref: "#/$defs/UserRef",
+              description: "Primary ticket owner.",
+            },
+            labels: {
+              type: "array",
+              description: "Labels attached to the ticket.",
+              items: { $ref: "#/$defs/LabelTag" },
+            },
+          },
+          required: ["assignee"],
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false },
+      },
+      {
+        name: "walk_tree",
+        description: "Walk a recursive tree node structure safely.",
+        inputSchema: {
+          type: "object",
+          $defs: {
+            TreeNode: {
+              type: "object",
+              properties: {
+                name: { type: "string", description: "Node name." },
+                child: { $ref: "#/$defs/TreeNode" },
+              },
+            },
+          },
+          properties: {
+            root: { $ref: "#/$defs/TreeNode" },
+          },
+        },
+      },
+    ];
+
+    const res = fixToolSchemas(tools, { strictOpenAI: true });
+    // create_ticket: $ref and $defs completely inlined & removed, sibling description preserved,
+    // AND strictOpenAI applied to the inlined UserRef object!
+    const ticket = res.fixedTools[0]!;
+    const ticketSchema = ticket.inputSchema as Record<string, unknown>;
+    assert.equal("$defs" in ticketSchema, false);
+    const props = ticketSchema.properties as Record<string, Record<string, unknown>>;
+    assert.equal(props.assignee?.type, "object");
+    assert.equal(props.assignee?.description, "Primary ticket owner.");
+    assert.equal(props.assignee?.additionalProperties, false);
+    assert.equal((props.labels?.items as Record<string, unknown>)?.type, "string");
+    assert.ok(res.appliedFixes.some((f) => f.code === "MV018" && f.tool === "create_ticket"));
+
+    // walk_tree: circular $ref did not infinite-loop; $defs preserved safely
+    const tree = res.fixedTools[1]!;
+    const treeSchema = tree.inputSchema as Record<string, unknown>;
+    assert.equal("$defs" in treeSchema, true);
+
+    // Re-vetting create_ticket alone passes Claude, OpenAI (strict), AND Gemini with 0 errors!
+    const recheck = vetTools([ticket], { strictOpenAI: true });
+    assert.equal(recheck.providers.claude.compatible, true);
+    assert.equal(recheck.providers.openai.compatible, true);
+    assert.equal(recheck.providers.gemini.compatible, true);
+    assert.equal(recheck.findings.filter((f) => f.severity === "error").length, 0);
+  });
 });

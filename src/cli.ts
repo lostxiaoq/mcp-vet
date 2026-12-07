@@ -39,7 +39,7 @@ import { renderRuleDetail, renderRulesTable } from "./rules.js";
 import type { VetOptions, VetReport } from "./types.js";
 import { vetTools } from "./vet.js";
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 
 const CI_WORKFLOW_SNIPPET = `name: MCP Schema Vet
 
@@ -68,7 +68,7 @@ const HELP = `mcp-vet v${VERSION} — Static & live linter for MCP server tool s
 Usage:
   mcp-vet check <tools.json> [options]        Vet a saved tools/list JSON file
   mcp-vet audit <mcp.json> [options]          Audit a .mcp.json / claude_desktop_config.json (optional --probe)
-  mcp-vet fix <tools.json> [options]          Auto-fix safe schema defects (MV002/003/004/009/010/014/015)
+  mcp-vet fix <tools.json> [options]          Auto-fix safe schema defects (MV002/003/004/009/010/014/015/018)
   mcp-vet probe [options] -- <cmd> [args...]  Spawn a stdio MCP server and vet live tools/list
   mcp-vet probe-url <url> [options]           Probe a Streamable HTTP / SSE MCP endpoint
   mcp-vet diff <before.json> <after.json>     Detect breaking tool-schema changes & token deltas

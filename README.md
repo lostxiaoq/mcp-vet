@@ -40,7 +40,7 @@ npx mcp-vet verify --lock mcp-tools.lock.json -- node ./dist/server.js
 npx mcp-vet check tools.json --strict-openai
 npx mcp-vet fix tools.json --strict-openai --output tools.strict.json
 
-# Safely auto-fix unambiguous schema defects (MV002/003/004/009/010/014/015) — dry-run by default
+# Safely auto-fix unambiguous schema defects (MV002/003/004/009/010/014/015/018 — incl. $defs/$ref inlining) — dry-run by default
 npx mcp-vet fix tools.json
 npx mcp-vet fix tools.json --output tools.fixed.json
 
@@ -94,7 +94,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/mcp-vet@v1.0.0
+- uses: lostxiaoq/mcp-vet@v1.1.0
   with:
     file: examples/sample-tools.json
     max-tools: 25

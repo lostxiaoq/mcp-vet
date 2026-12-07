@@ -260,10 +260,154 @@ function fixOpenAIStrictSchema(
   }
 }
 
+function resolveLocalJsonPointer(
+  root: Record<string, unknown>,
+  ref: string,
+): Record<string, unknown> | undefined {
+  if (!ref.startsWith("#/")) return undefined;
+  const parts = ref
+    .slice(2)
+    .split("/")
+    .map((p) => p.replace(/~1/g, "/").replace(/~0/g, "~"));
+  let cur: unknown = root;
+  for (const seg of parts) {
+    if (!isPlainObject(cur) || !(seg in cur)) return undefined;
+    cur = cur[seg];
+  }
+  return isPlainObject(cur) ? cur : undefined;
+}
+
+function hasAnyRef(node: unknown, skipDefsKey = false): boolean {
+  if (Array.isArray(node)) {
+    return node.some((item) => hasAnyRef(item, false));
+  }
+  if (!isPlainObject(node)) return false;
+  if (typeof node.$ref === "string") return true;
+  for (const [k, v] of Object.entries(node)) {
+    if (skipDefsKey && (k === "$defs" || k === "definitions")) continue;
+    if (hasAnyRef(v, false)) return true;
+  }
+  return false;
+}
+
+function inlineLocalRefsInNode(
+  toolName: string,
+  nodePath: string,
+  node: Record<string, unknown>,
+  root: Record<string, unknown>,
+  visiting: Set<string>,
+  applied: AppliedFix[],
+): Record<string, unknown> {
+  let current = node;
+  let activeVisiting = visiting;
+  if (typeof current.$ref === "string") {
+    const ref = current.$ref;
+    if (!activeVisiting.has(ref)) {
+      const target = resolveLocalJsonPointer(root, ref);
+      if (target) {
+        const nextVisiting = new Set(activeVisiting);
+        nextVisiting.add(ref);
+        activeVisiting = nextVisiting;
+        const clonedTarget = structuredClone(target);
+        // Preserve sibling overrides (e.g. description) on the referring node
+        const siblings: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(current)) {
+          if (k !== "$ref") siblings[k] = v;
+        }
+        current = { ...clonedTarget, ...siblings };
+        applied.push({
+          code: "MV018",
+          tool: toolName,
+          property: nodePath || undefined,
+          description: `Inlined local \`$ref: "${ref}"\`${nodePath ? ` on \`${nodePath}\`` : ""} for OpenAI/Gemini compatibility.`,
+        });
+      }
+    }
+  }
+
+  if (isPlainObject(current.properties)) {
+    for (const [childKey, childVal] of Object.entries(current.properties)) {
+      if (isPlainObject(childVal)) {
+        const childPath = nodePath ? `${nodePath}.${childKey}` : childKey;
+        current.properties[childKey] = inlineLocalRefsInNode(
+          toolName,
+          childPath,
+          childVal,
+          root,
+          activeVisiting,
+          applied,
+        );
+      }
+    }
+  }
+
+  if (isPlainObject(current.items)) {
+    const itemPath = nodePath ? `${nodePath}[]` : "[]";
+    current.items = inlineLocalRefsInNode(
+      toolName,
+      itemPath,
+      current.items,
+      root,
+      activeVisiting,
+      applied,
+    );
+  }
+
+  for (const combKey of ["anyOf", "oneOf", "allOf"] as const) {
+    const arr = current[combKey];
+    if (Array.isArray(arr)) {
+      for (let i = 0; i < arr.length; i++) {
+        const branch = arr[i];
+        if (isPlainObject(branch)) {
+          const bPath = nodePath ? `${nodePath}.${combKey}[${i}]` : `${combKey}[${i}]`;
+          arr[i] = inlineLocalRefsInNode(toolName, bPath, branch, root, activeVisiting, applied);
+        }
+      }
+    }
+  }
+
+  return current;
+}
+
+function inlineLocalSchemaRefs(
+  toolName: string,
+  rootSchema: Record<string, unknown>,
+  applied: AppliedFix[],
+): void {
+  const hasDefs = "$defs" in rootSchema || "definitions" in rootSchema;
+  if (!hasDefs && !hasAnyRef(rootSchema, true)) return;
+
+  const updated = inlineLocalRefsInNode(toolName, "", rootSchema, rootSchema, new Set(), applied);
+  if (updated !== rootSchema) {
+    for (const k of Object.keys(rootSchema)) delete rootSchema[k];
+    Object.assign(rootSchema, updated);
+  }
+
+  // Only remove $defs / definitions once no $ref remains anywhere in the schema
+  if (!hasAnyRef(rootSchema, true)) {
+    const removedKeys: string[] = [];
+    if ("$defs" in rootSchema) {
+      delete rootSchema.$defs;
+      removedKeys.push("$defs");
+    }
+    if ("definitions" in rootSchema) {
+      delete rootSchema.definitions;
+      removedKeys.push("definitions");
+    }
+    if (removedKeys.length > 0) {
+      applied.push({
+        code: "MV018",
+        tool: toolName,
+        description: `Removed resolved \`${removedKeys.join("` / `")}\` block from inputSchema.`,
+      });
+    }
+  }
+}
+
 /**
  * Deterministically auto-fix safe, unambiguous MCP tool-schema defects
- * (`MV002`, `MV003`, `MV004`, `MV009`, `MV010`, `MV014`) without renaming tools
- * or mutating the input array.
+ * (`MV002`, `MV003`, `MV004`, `MV009`, `MV010`, `MV014`, `MV015`, `MV018`)
+ * without renaming tools or mutating the input array.
  */
 export function fixToolSchemas(
   tools: readonly McpToolDefinition[],
@@ -297,6 +441,10 @@ export function fixToolSchemas(
     }
 
     const schema = tool.inputSchema;
+
+    // MV018: Inline local $defs / definitions $ref pointers (cycle-safe) before structural fixes
+    inlineLocalSchemaRefs(name, schema, appliedFixes);
+
     const properties = isPlainObject(schema.properties) ? schema.properties : undefined;
 
     // MV003: Prune unknown keys in `required`
