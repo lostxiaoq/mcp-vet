@@ -8,7 +8,7 @@
 
 ![mcp-vet terminal demo](assets/demo.svg)
 
-`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), or over Streamable HTTP / SSE (`probe-url`) — and checks every tool against **Anthropic Claude, OpenAI GPT (including `--strict-openai` Structured Outputs), and Google Gemini** compatibility & tool-poisoning security rules (`MV001`–`MV018`), plus breaking-change schema diffs (`diff`), calibrated config generation (`init`), and SHA-256 rug-pull integrity lockfiles (`lock` / `verify`).
+`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library (`v1.0.0`, Production/Stable) that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), over Streamable HTTP / SSE (`probe-url`), or across an entire **`.mcp.json` / `claude_desktop_config.json` / `.vscode/mcp.json` multi-server config (`audit`)** — and checks every tool against **Anthropic Claude, OpenAI GPT (including `--strict-openai` Structured Outputs), and Google Gemini** compatibility & security rules (`MV001`–`MV018`, `MC001`–`MC005`), plus breaking-change schema diffs (`diff`), calibrated config generation (`init`), and SHA-256 rug-pull integrity lockfiles (`lock` / `verify`).
 
 ## Why?
 
@@ -24,6 +24,10 @@ MCP servers frequently work in one client and mysteriously fail with HTTP 400 or
 ## Quick Start
 
 ```bash
+# Audit an entire .mcp.json / claude_desktop_config.json / .vscode/mcp.json (secrets, unpinned npx/uvx, plaintext HTTP)
+npx mcp-vet audit .mcp.json
+npx mcp-vet audit .mcp.json --probe --format markdown    # opt-in: live-probe all servers & catch cross-server tool collisions
+
 # Vet a saved MCP tools/list JSON snapshot (accepts [...], {tools:[...]}, or JSON-RPC envelope)
 npx mcp-vet check examples/sample-tools.json
 
@@ -90,7 +94,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/mcp-vet@v0.8.0
+- uses: lostxiaoq/mcp-vet@v1.0.0
   with:
     file: examples/sample-tools.json
     max-tools: 25

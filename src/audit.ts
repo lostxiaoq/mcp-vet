@@ -1,0 +1,492 @@
+import { readFile } from "node:fs/promises";
+import {
+  probeHttpMcpServer,
+  probeStdioMcpServer,
+  sanitizeUrlForDisplay,
+} from "./probe.js";
+import type { Finding, McpToolDefinition, Severity, VetOptions, VetReport } from "./types.js";
+import { vetTools } from "./vet.js";
+
+export interface McpConfigServerEntry {
+  command?: string;
+  args?: readonly string[];
+  env?: Record<string, string>;
+  url?: string;
+  serverUrl?: string;
+  headers?: Record<string, string>;
+  disabled?: boolean;
+  type?: string;
+}
+
+export interface ServerAuditSummary {
+  name: string;
+  transport: "stdio" | "http" | "unknown";
+  target: string;
+  disabled: boolean;
+  probed: boolean;
+  probeError?: string;
+  toolCount?: number;
+  estimatedTokens?: number;
+  vetReport?: VetReport;
+}
+
+export interface ConfigAuditFinding {
+  code: string;
+  severity: Severity;
+  server?: string;
+  title: string;
+  message: string;
+  suggestion: string;
+}
+
+export interface ConfigAuditReport {
+  source: string;
+  serverCount: number;
+  activeServerCount: number;
+  probedServerCount: number;
+  totalTools: number;
+  totalEstimatedTokens: number;
+  ok: boolean;
+  servers: ServerAuditSummary[];
+  configFindings: ConfigAuditFinding[];
+  toolFindings: Array<Finding & { server: string }>;
+}
+
+export interface AuditMcpConfigOptions {
+  source?: string;
+  probe?: boolean;
+  timeoutMs?: number;
+  vetOptions?: Omit<VetOptions, "source">;
+}
+
+const SECRET_VALUE_PATTERNS: ReadonlyArray<RegExp> = [
+  /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b/,
+  /\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{20,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{30,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{16,}\b/,
+  /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+];
+
+const SENSITIVE_KEY_RE =
+  /(?:^|[_-])(?:token|secret|api[_-]?key|password|passwd|auth|authorization|bearer|credential|private[_-]?key)(?:$|[_-])/i;
+
+const PLACEHOLDER_RE =
+  /^\s*(?:\$\{[^}]+\}|\$[A-Z_][A-Z0-9_]*|<[^>]+>|\{\{[^}]+\}\}|your[-_].+|replace[-_].+|changeme|example|dummy|test|none|null|empty|bearer\s+\$\{[^}]+\}|bearer\s+\$[A-Z_][A-Z0-9_]*)\s*$/i;
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === "object" && val !== null && !Array.isArray(val);
+}
+
+function isLikelyPlaintextSecret(key: string, value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || PLACEHOLDER_RE.test(trimmed)) return false;
+  if (SECRET_VALUE_PATTERNS.some((re) => re.test(trimmed))) return true;
+  if (SENSITIVE_KEY_RE.test(key)) {
+    const bare = trimmed.replace(/^bearer\s+/i, "").trim();
+    if (!bare || PLACEHOLDER_RE.test(bare)) return false;
+    // Literal credential of >= 12 chars with no whitespace
+    if (bare.length >= 12 && !/\s/.test(bare)) return true;
+  }
+  return false;
+}
+
+function expandEnvPlaceholders(value: string): string {
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_m, name: string) => {
+    return process.env[name] ?? "";
+  });
+}
+
+function findUnpinnedPackageRunner(command: string, args: readonly string[]): string | undefined {
+  const baseCmd = command.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  if (baseCmd === "npx" || baseCmd === "bunx" || baseCmd === "pnpx") {
+    for (const arg of args) {
+      if (!arg || arg.startsWith("-")) continue;
+      // Scoped packages (@scope/pkg@1.2.3) vs unscoped (pkg@1.2.3)
+      const hasPin = arg.startsWith("@")
+        ? arg.indexOf("@", 1) > 1 && !arg.endsWith("@latest")
+        : arg.includes("@") && !arg.endsWith("@latest");
+      return hasPin ? undefined : `${baseCmd} ${arg}`;
+    }
+  }
+  if (baseCmd === "uvx") {
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i] ?? "";
+      if (arg === "--from" && args[i + 1]) {
+        const spec = args[i + 1]!;
+        const hasPin = /==|@/.test(spec) && !spec.endsWith("@latest");
+        return hasPin ? undefined : `uvx --from ${spec}`;
+      }
+      if (!arg || arg.startsWith("-")) continue;
+      const hasPin = /==|@/.test(arg) && !arg.endsWith("@latest");
+      return hasPin ? undefined : `uvx ${arg}`;
+    }
+  }
+  return undefined;
+}
+
+function isDangerousShellInvocation(command: string, args: readonly string[]): boolean {
+  const baseCmd = command.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  if (!["sh", "bash", "zsh", "dash", "cmd", "cmd.exe", "powershell", "pwsh"].includes(baseCmd)) {
+    return false;
+  }
+  const joined = args.join(" ");
+  return /\b(?:curl|wget)\b[^|]*\|\s*(?:ba|z)?sh\b|base64\s+(?:-d|--decode)\s*\|/i.test(joined);
+}
+
+/** Extract server map from `.mcp.json`, `claude_desktop_config.json`, or `.vscode/mcp.json`. */
+export function extractServersFromConfig(
+  payload: unknown,
+): Record<string, McpConfigServerEntry> {
+  if (!isPlainRecord(payload)) {
+    throw new Error("MCP config must be a JSON object.");
+  }
+  const rawMap = isPlainRecord(payload.mcpServers)
+    ? payload.mcpServers
+    : isPlainRecord(payload.servers)
+      ? payload.servers
+      : undefined;
+  if (!rawMap) {
+    throw new Error("Expected a top-level `mcpServers` or `servers` object in MCP config.");
+  }
+  const out: Record<string, McpConfigServerEntry> = {};
+  for (const [name, entry] of Object.entries(rawMap)) {
+    if (isPlainRecord(entry)) {
+      out[name] = entry as McpConfigServerEntry;
+    }
+  }
+  return out;
+}
+
+/** Audit an in-memory MCP config payload statically, with optional live multi-server probing. */
+export async function auditMcpConfig(
+  payload: unknown,
+  options: AuditMcpConfigOptions = {},
+): Promise<ConfigAuditReport> {
+  const source = options.source ?? "<config>";
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const serverMap = extractServersFromConfig(payload);
+  const serverNames = Object.keys(serverMap).sort((a, b) => a.localeCompare(b));
+
+  const configFindings: ConfigAuditFinding[] = [];
+  const toolFindings: Array<Finding & { server: string }> = [];
+  const servers: ServerAuditSummary[] = [];
+  const probedToolsByName = new Map<string, string[]>();
+  const probedToolsByNorm = new Map<string, Array<{ server: string; tool: string }>>();
+
+  let activeServerCount = 0;
+  let probedServerCount = 0;
+  let totalTools = 0;
+  let totalEstimatedTokens = 0;
+
+  for (const serverName of serverNames) {
+    const entry = serverMap[serverName]!;
+    const disabled = entry.disabled === true;
+    if (!disabled) activeServerCount++;
+
+    const rawUrl = typeof entry.url === "string"
+      ? entry.url
+      : typeof entry.serverUrl === "string"
+        ? entry.serverUrl
+        : undefined;
+    const command = typeof entry.command === "string" ? entry.command : undefined;
+    const args = Array.isArray(entry.args)
+      ? entry.args.filter((x): x is string => typeof x === "string")
+      : [];
+
+    const transport: ServerAuditSummary["transport"] = rawUrl
+      ? "http"
+      : command
+        ? "stdio"
+        : "unknown";
+    const target = rawUrl
+      ? sanitizeUrlForDisplay(rawUrl)
+      : command
+        ? [command, ...args].join(" ")
+        : "<unspecified>";
+
+    // MC001: Plaintext secrets in env / headers (NEVER record secret value)
+    if (isPlainRecord(entry.env)) {
+      for (const [k, v] of Object.entries(entry.env)) {
+        if (typeof v === "string" && isLikelyPlaintextSecret(k, v)) {
+          configFindings.push({
+            code: "MC001",
+            severity: "error",
+            server: serverName,
+            title: "Possible plaintext secret in MCP config",
+            message: `Server \`${serverName}\` hardcodes a literal secret in \`env.${k}\` (value redacted).`,
+            suggestion: `Replace \`env.${k}\` with an environment placeholder like \`\${${k}}\` and rotate the exposed credential.`,
+          });
+        }
+      }
+    }
+    if (isPlainRecord(entry.headers)) {
+      for (const [k, v] of Object.entries(entry.headers)) {
+        if (typeof v === "string" && isLikelyPlaintextSecret(k, v)) {
+          configFindings.push({
+            code: "MC001",
+            severity: "error",
+            server: serverName,
+            title: "Possible plaintext secret in MCP config",
+            message: `Server \`${serverName}\` hardcodes a literal secret in \`headers.${k}\` (value redacted).`,
+            suggestion: `Use an environment placeholder in \`headers.${k}\` (e.g. \`Bearer \${API_TOKEN}\`) and rotate the credential.`,
+          });
+        }
+      }
+    }
+
+    // MC002: Unpinned npx / uvx / bunx runner
+    if (command) {
+      const unpinned = findUnpinnedPackageRunner(command, args);
+      if (unpinned) {
+        configFindings.push({
+          code: "MC002",
+          severity: "warning",
+          server: serverName,
+          title: "Unpinned MCP package runner",
+          message: `Server \`${serverName}\` executes unpinned \`${unpinned}\`, which silently pulls floating upstream releases.`,
+          suggestion: "Pin an exact version (e.g. `@scope/server@1.2.3` or `pkg==1.2.3`) and pair with `mcp-vet lock`.",
+        });
+      }
+      // MC004: Dangerous shell pipe invocation
+      if (isDangerousShellInvocation(command, args)) {
+        configFindings.push({
+          code: "MC004",
+          severity: "error",
+          server: serverName,
+          title: "High-risk shell pipeline in MCP server command",
+          message: `Server \`${serverName}\` invokes a shell pipeline fetching or decoding remote code at launch.`,
+          suggestion: "Replace pipe-to-shell commands with a pinned local binary or audited package.",
+        });
+      }
+    }
+
+    // MC003: Unencrypted non-loopback http:// URL
+    if (rawUrl) {
+      try {
+        const parsedUrl = new URL(rawUrl);
+        if (
+          parsedUrl.protocol === "http:" &&
+          !LOOPBACK_HOSTS.has(parsedUrl.hostname.toLowerCase())
+        ) {
+          configFindings.push({
+            code: "MC003",
+            severity: "error",
+            server: serverName,
+            title: "Unencrypted remote HTTP MCP endpoint",
+            message: `Server \`${serverName}\` connects to non-loopback endpoint \`${sanitizeUrlForDisplay(rawUrl)}\` over plaintext HTTP.`,
+            suggestion: "Switch the remote MCP endpoint to `https://` to protect bearer tokens and tool payloads in transit.",
+          });
+        }
+      } catch {
+        // Invalid URL handled during probe if enabled
+      }
+    }
+
+    const summary: ServerAuditSummary = {
+      name: serverName,
+      transport,
+      target,
+      disabled,
+      probed: false,
+    };
+
+    // Opt-in live probing
+    if (options.probe && !disabled && (transport === "stdio" || transport === "http")) {
+      try {
+        let tools: McpToolDefinition[];
+        if (transport === "http" && rawUrl) {
+          const reqHeaders: Record<string, string> = {};
+          if (isPlainRecord(entry.headers)) {
+            for (const [k, v] of Object.entries(entry.headers)) {
+              if (typeof v === "string") reqHeaders[k] = expandEnvPlaceholders(v);
+            }
+          }
+          tools = await probeHttpMcpServer(rawUrl, { headers: reqHeaders, timeoutMs });
+        } else {
+          tools = await probeStdioMcpServer(command!, args, timeoutMs);
+        }
+        const report = vetTools(tools, {
+          ...options.vetOptions,
+          source: `${source}#${serverName}`,
+        });
+        summary.probed = true;
+        summary.toolCount = report.toolCount;
+        summary.estimatedTokens = report.totalEstimatedTokens;
+        summary.vetReport = report;
+        probedServerCount++;
+        totalTools += report.toolCount;
+        totalEstimatedTokens += report.totalEstimatedTokens;
+
+        for (const f of report.findings) {
+          toolFindings.push({ ...f, server: serverName });
+        }
+        for (const t of tools) {
+          if (typeof t.name !== "string" || !t.name) continue;
+          const exactOwners = probedToolsByName.get(t.name) ?? [];
+          exactOwners.push(serverName);
+          probedToolsByName.set(t.name, exactOwners);
+
+          const norm = t.name.toLowerCase().replace(/[-_]+/g, "");
+          if (norm) {
+            const normOwners = probedToolsByNorm.get(norm) ?? [];
+            normOwners.push({ server: serverName, tool: t.name });
+            probedToolsByNorm.set(norm, normOwners);
+          }
+        }
+      } catch (err) {
+        summary.probeError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    servers.push(summary);
+  }
+
+  // MC005: Active server sprawl
+  if (activeServerCount > 6) {
+    configFindings.push({
+      code: "MC005",
+      severity: "warning",
+      title: "High number of active MCP servers",
+      message: `Config enables ${activeServerCount} MCP servers simultaneously (recommended <= 6).`,
+      suggestion: "Disable unused servers or split per-project `.mcp.json` files to curb startup schema token bloat.",
+    });
+  }
+
+  // Cross-server duplicate / confusable tool name collision detection when probed
+  for (const [toolName, owners] of probedToolsByName.entries()) {
+    const distinctServers = [...new Set(owners)];
+    if (distinctServers.length > 1) {
+      configFindings.push({
+        code: "MV013",
+        severity: "error",
+        title: "Cross-server duplicate MCP tool name",
+        message: `Tool \`${toolName}\` is exposed by multiple servers (${distinctServers.join(", ")}), risking tool shadowing and routing ambiguity.`,
+        suggestion: "Namespace or filter overlapping tools across servers so every exposed tool name is globally unique.",
+      });
+    }
+  }
+  for (const [norm, entries] of probedToolsByNorm.entries()) {
+    const distinctTools = new Set(entries.map((e) => e.tool));
+    const distinctServers = new Set(entries.map((e) => e.server));
+    if (distinctServers.size > 1 && distinctTools.size > 1) {
+      const desc = entries.map((e) => `${e.server}:${e.tool}`).join(", ");
+      configFindings.push({
+        code: "MV017",
+        severity: "warning",
+        title: "Cross-server confusable MCP tool names",
+        message: `Tools (${desc}) normalize to \`${norm}\` across different servers, risking accidental tool impersonation.`,
+        suggestion: "Give tools on different servers distinct canonical names or disable redundant servers.",
+      });
+    }
+  }
+
+  const hasError =
+    configFindings.some((f) => f.severity === "error") ||
+    toolFindings.some((f) => f.severity === "error");
+
+  return {
+    source,
+    serverCount: servers.length,
+    activeServerCount,
+    probedServerCount,
+    totalTools,
+    totalEstimatedTokens,
+    ok: !hasError,
+    servers,
+    configFindings,
+    toolFindings,
+  };
+}
+
+/** Read a `.mcp.json` / `claude_desktop_config.json` / `.vscode/mcp.json` file and audit it. */
+export async function auditMcpConfigFile(
+  filePath: string,
+  options: Omit<AuditMcpConfigOptions, "source"> = {},
+): Promise<ConfigAuditReport> {
+  const raw = await readFile(filePath, "utf8");
+  const parsed: unknown = JSON.parse(raw);
+  return auditMcpConfig(parsed, { ...options, source: filePath });
+}
+
+export function renderAuditJson(report: ConfigAuditReport): string {
+  return JSON.stringify(report, null, 2);
+}
+
+export function renderAuditTerminal(report: ConfigAuditReport): string {
+  const status = report.ok ? "PASS" : "FAIL";
+  const lines: string[] = [
+    `mcp-vet audit [${status}]  |  Source: ${report.source}`,
+    `Servers: ${report.activeServerCount} active / ${report.serverCount} total` +
+      (report.probedServerCount > 0
+        ? `  |  Probed: ${report.probedServerCount} (${report.totalTools} tools, ~${report.totalEstimatedTokens.toLocaleString("en-US")} tokens)`
+        : "  |  Mode: static config audit (pass --probe for live multi-server schema scan)"),
+    "",
+  ];
+
+  for (const s of report.servers) {
+    const badge = s.disabled
+      ? "disabled"
+      : s.probeError
+        ? "probe-err"
+        : s.probed
+          ? `${s.toolCount ?? 0} tools`
+          : s.transport;
+    lines.push(`  [${badge.padEnd(9)}] ${s.name} -> ${s.target}`);
+    if (s.probeError) {
+      lines.push(`              Probe error: ${s.probeError}`);
+    }
+  }
+
+  const totalIssues = report.configFindings.length + report.toolFindings.length;
+  lines.push("");
+  if (totalIssues === 0) {
+    lines.push("Findings: 0 issues detected.");
+    return lines.join("\n");
+  }
+
+  lines.push(`Findings (${totalIssues}):`);
+  for (const f of report.configFindings) {
+    const tag = f.severity.toUpperCase().padEnd(5);
+    lines.push(`  [${tag}] ${f.code} ${f.title}`);
+    lines.push(`          ${f.message}`);
+    lines.push(`          Fix: ${f.suggestion}`);
+  }
+  for (const f of report.toolFindings) {
+    const tag = f.severity.toUpperCase().padEnd(5);
+    lines.push(`  [${tag}] ${f.code} (${f.server}) ${f.title}`);
+    lines.push(`          ${f.message}`);
+  }
+  return lines.join("\n");
+}
+
+export function renderAuditMarkdown(report: ConfigAuditReport): string {
+  const icon = report.ok ? "✅ PASS" : "❌ FAIL";
+  const lines: string[] = [
+    `## mcp-vet Multi-Server Audit — ${icon}`,
+    "",
+    `- **Config**: \`${report.source}\``,
+    `- **Servers**: ${report.activeServerCount} active / ${report.serverCount} total`,
+  ];
+  if (report.probedServerCount > 0) {
+    lines.push(
+      `- **Live Probe Totals**: ${report.probedServerCount} server(s), **${report.totalTools}** tools, **~${report.totalEstimatedTokens.toLocaleString("en-US")}** startup tokens`,
+    );
+  }
+  lines.push("");
+  if (report.configFindings.length === 0 && report.toolFindings.length === 0) {
+    lines.push("No config or schema issues detected.");
+    return lines.join("\n");
+  }
+  lines.push("| Severity | Code | Scope | Detail |");
+  lines.push("|---|---|---|---|");
+  for (const f of report.configFindings) {
+    lines.push(`| ${f.severity.toUpperCase()} | \`${f.code}\` | ${f.server ?? "config"} | ${f.message} |`);
+  }
+  for (const f of report.toolFindings) {
+    lines.push(`| ${f.severity.toUpperCase()} | \`${f.code}\` | ${f.server} | ${f.message} |`);
+  }
+  return lines.join("\n");
+}

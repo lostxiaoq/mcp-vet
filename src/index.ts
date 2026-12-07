@@ -1,3 +1,18 @@
+export {
+  auditMcpConfig,
+  auditMcpConfigFile,
+  extractServersFromConfig,
+  renderAuditJson,
+  renderAuditMarkdown,
+  renderAuditTerminal,
+} from "./audit.js";
+export type {
+  AuditMcpConfigOptions,
+  ConfigAuditFinding,
+  ConfigAuditReport,
+  McpConfigServerEntry,
+  ServerAuditSummary,
+} from "./audit.js";
 export { renderBadgeJson, renderBadgeSvg } from "./badge.js";
 export { loadProjectConfig } from "./config.js";
 export type { ProjectVetConfig } from "./config.js";

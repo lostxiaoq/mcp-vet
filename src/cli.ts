@@ -1,6 +1,12 @@
 #!/usr/bin/env node
 import { access, mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import {
+  auditMcpConfigFile,
+  renderAuditJson,
+  renderAuditMarkdown,
+  renderAuditTerminal,
+} from "./audit.js";
 import { renderBadgeJson, renderBadgeSvg } from "./badge.js";
 import { loadProjectConfig } from "./config.js";
 import {
@@ -33,7 +39,7 @@ import { renderRuleDetail, renderRulesTable } from "./rules.js";
 import type { VetOptions, VetReport } from "./types.js";
 import { vetTools } from "./vet.js";
 
-const VERSION = "0.8.0";
+const VERSION = "1.0.0";
 
 const CI_WORKFLOW_SNIPPET = `name: MCP Schema Vet
 
@@ -61,6 +67,7 @@ const HELP = `mcp-vet v${VERSION} — Static & live linter for MCP server tool s
 
 Usage:
   mcp-vet check <tools.json> [options]        Vet a saved tools/list JSON file
+  mcp-vet audit <mcp.json> [options]          Audit a .mcp.json / claude_desktop_config.json (optional --probe)
   mcp-vet fix <tools.json> [options]          Auto-fix safe schema defects (MV002/003/004/009/010/014/015)
   mcp-vet probe [options] -- <cmd> [args...]  Spawn a stdio MCP server and vet live tools/list
   mcp-vet probe-url <url> [options]           Probe a Streamable HTTP / SSE MCP endpoint
@@ -88,6 +95,7 @@ Options:
   --save <FILE>                               For \`probe\` / \`probe-url\`: save canonical tools/list snapshot JSON
   --label <TEXT>                              For \`badge\`: left badge label (default: mcp-vet)
   --no-config                                 Ignore .mcp-vet.json and package.json "mcp-vet" defaults
+  --probe                                     For \`audit\`: also live-probe every configured server & detect cross-server collisions
   --headroom <pct>                            For \`init\`: percentage headroom above measured tokens (default: 15)
   --force                                     For \`init\`: overwrite existing .mcp-vet.json
   --timeout <ms>                              Timeout for live probes in ms (default: 10000)
@@ -118,6 +126,7 @@ interface ParsedCliArgs {
   failOnWarning: boolean;
   failOnBreaking: boolean;
   timeoutMs: number;
+  probe: boolean;
   headroom: number;
   force: boolean;
   top: number;
@@ -143,6 +152,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     failOnWarning: false,
     failOnBreaking: false,
     timeoutMs: 10_000,
+    probe: false,
     headroom: 15,
     force: false,
     top: 10,
@@ -169,6 +179,8 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       result.strictOpenAI = true;
     } else if (arg === "--force") {
       result.force = true;
+    } else if (arg === "--probe") {
+      result.probe = true;
     } else if (arg === "--headroom") {
       result.headroom = Number(mainArgs[++i]);
     } else if (arg === "--format") {
@@ -332,6 +344,42 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       return 1;
     }
     process.stdout.write(`${detail}\n`);
+    return 0;
+  }
+
+  if (parsed.command === "audit") {
+    const configPath = parsed.positionals[0];
+    if (!configPath) {
+      process.stderr.write(
+        "Usage: mcp-vet audit <mcp.json> [--probe] [--strict-openai] [--format terminal|json|markdown] [--output FILE]\n",
+      );
+      return 2;
+    }
+    const auditReport = await auditMcpConfigFile(configPath, {
+      probe: parsed.probe,
+      timeoutMs: parsed.timeoutMs,
+      vetOptions: {
+        strictOpenAI: parsed.strictOpenAI,
+        ignoreRules: parsed.ignoreRules,
+      },
+    });
+    const rendered =
+      parsed.format === "json"
+        ? renderAuditJson(auditReport)
+        : parsed.format === "markdown"
+          ? renderAuditMarkdown(auditReport)
+          : renderAuditTerminal(auditReport);
+    if (parsed.output) {
+      await writeTextOutput(parsed.output, rendered);
+    } else {
+      process.stdout.write(`${rendered}\n`);
+    }
+    const hasWarn =
+      auditReport.configFindings.some((f) => f.severity === "warning") ||
+      auditReport.toolFindings.some((f) => f.severity === "warning");
+    if (!auditReport.ok || (parsed.failOnWarning && hasWarn)) {
+      return 1;
+    }
     return 0;
   }
 

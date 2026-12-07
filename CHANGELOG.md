@@ -2,6 +2,17 @@
 
 All notable changes to `mcp-vet` are documented in this file.
 
+## [1.0.0] - 2026-12-07
+
+### Added
+- **Multi-Server MCP Config Auditor (`mcp-vet audit <mcp.json>`)**:
+  - Parses Claude Code / Cursor (`.mcp.json`, `claude_desktop_config.json`), Gemini CLI, and VS Code (`.vscode/mcp.json`) server maps and runs secret-safe static security checks: `MC001` hardcoded plaintext secrets in `env`/`headers` (values never printed), `MC002` unpinned `npx`/`uvx`/`bunx` package runners, `MC003` unencrypted non-loopback `http://` remote URLs, `MC004` pipe-to-shell command pipelines, and `MC005` active server sprawl (> 6 servers).
+  - Opt-in `--probe` mode live-probes every enabled stdio and Streamable HTTP/SSE server, computes total cross-server tool & token budgets, runs full `MV001`–`MV018` vetting per server, and flags **cross-server duplicate (`MV013`) and confusable (`MV017`) tool name collisions**.
+  - Supports `--format terminal|json|markdown`, `--output FILE`, `--strict-openai`, and `--fail-on-warning`.
+
+### Changed
+- Graduated `mcp-vet` to **`1.0.0`** (Production/Stable) with full `MV001`–`MV018` + `MC001`–`MC005` coverage, 21 passing tests, and zero runtime dependencies.
+
 ## [0.8.0] - 2026-12-07
 
 ### Added
