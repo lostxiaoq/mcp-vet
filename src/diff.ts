@@ -18,6 +18,8 @@ export interface SchemaDiffReport {
   beforeTokens: number;
   afterTokens: number;
   tokenDelta: number;
+  maxTokenDelta?: number;
+  tokenDeltaExceeded: boolean;
   addedTools: string[];
   removedTools: string[];
   breakingCount: number;
@@ -62,7 +64,7 @@ function normalizeType(raw: unknown): string[] {
 export function diffToolSchemas(
   beforeTools: readonly McpToolDefinition[],
   afterTools: readonly McpToolDefinition[],
-  options: { beforeSource?: string; afterSource?: string } = {},
+  options: { beforeSource?: string; afterSource?: string; maxTokenDelta?: number } = {},
 ): SchemaDiffReport {
   const beforeMap = new Map<string, McpToolDefinition>();
   for (const t of beforeTools) beforeMap.set(t.name, t);
@@ -201,6 +203,12 @@ export function diffToolSchemas(
 
   const beforeTokens = beforeTools.reduce((s, t) => s + estimateTokens(t), 0);
   const afterTokens = afterTools.reduce((s, t) => s + estimateTokens(t), 0);
+  const tokenDelta = afterTokens - beforeTokens;
+  const maxTokenDelta =
+    typeof options.maxTokenDelta === "number" && Number.isFinite(options.maxTokenDelta)
+      ? options.maxTokenDelta
+      : undefined;
+  const tokenDeltaExceeded = maxTokenDelta !== undefined && tokenDelta > maxTokenDelta;
   const breakingCount = changes.filter((c) => c.kind === "breaking").length;
   const nonBreakingCount = changes.length - breakingCount;
 
@@ -211,7 +219,9 @@ export function diffToolSchemas(
     afterToolCount: afterTools.length,
     beforeTokens,
     afterTokens,
-    tokenDelta: afterTokens - beforeTokens,
+    tokenDelta,
+    ...(maxTokenDelta !== undefined ? { maxTokenDelta } : {}),
+    tokenDeltaExceeded,
     addedTools,
     removedTools,
     breakingCount,
@@ -226,7 +236,11 @@ function formatSigned(n: number): string {
 }
 
 export function renderDiffTerminal(diff: SchemaDiffReport): string {
-  const status = diff.hasBreakingChanges ? "BREAKING CHANGES DETECTED" : "BACKWARD COMPATIBLE";
+  const status = diff.hasBreakingChanges
+    ? "BREAKING CHANGES DETECTED"
+    : diff.tokenDeltaExceeded
+      ? "TOKEN GROWTH GATE EXCEEDED"
+      : "BACKWARD COMPATIBLE";
   const lines: string[] = [
     `mcp-vet diff  |  ${status}`,
     `Before: ${diff.beforeSource} (${diff.beforeToolCount} tools, ~${diff.beforeTokens.toLocaleString("en-US")} tok)`,
@@ -234,6 +248,12 @@ export function renderDiffTerminal(diff: SchemaDiffReport): string {
     `Delta:  ${formatSigned(diff.afterToolCount - diff.beforeToolCount)} tools  |  ${formatSigned(diff.tokenDelta)} tokens`,
     "",
   ];
+  if (diff.tokenDeltaExceeded && diff.maxTokenDelta !== undefined) {
+    lines.push(
+      `Token growth gate exceeded: ${formatSigned(diff.tokenDelta)} tokens > +${diff.maxTokenDelta.toLocaleString("en-US")} allowed.`,
+      "",
+    );
+  }
 
   if (diff.changes.length === 0) {
     lines.push("No schema changes detected.");
@@ -248,7 +268,11 @@ export function renderDiffTerminal(diff: SchemaDiffReport): string {
 }
 
 export function renderDiffMarkdown(diff: SchemaDiffReport): string {
-  const badge = diff.hasBreakingChanges ? "**BREAKING CHANGES**" : "**Backward Compatible**";
+  const badge = diff.hasBreakingChanges
+    ? "**BREAKING CHANGES**"
+    : diff.tokenDeltaExceeded
+      ? "**TOKEN GROWTH EXCEEDED**"
+      : "**Backward Compatible**";
   const lines: string[] = [
     `## mcp-vet Schema Diff — ${badge}`,
     "",
@@ -258,6 +282,12 @@ export function renderDiffMarkdown(diff: SchemaDiffReport): string {
     `| Est. schema tokens | ~${diff.beforeTokens.toLocaleString("en-US")} | ~${diff.afterTokens.toLocaleString("en-US")} | ${formatSigned(diff.tokenDelta)} |`,
     "",
   ];
+  if (diff.tokenDeltaExceeded && diff.maxTokenDelta !== undefined) {
+    lines.push(
+      `> **Token Growth Gate Failed**: Schema tokens grew by ${formatSigned(diff.tokenDelta)} (limit: +${diff.maxTokenDelta.toLocaleString("en-US")}).`,
+      "",
+    );
+  }
 
   if (diff.changes.length === 0) {
     lines.push("No schema changes detected.");

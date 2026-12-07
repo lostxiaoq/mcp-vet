@@ -99,6 +99,59 @@ function expandEnvPlaceholders(value: string): string {
   });
 }
 
+const CONTAINER_RUN_VALUE_FLAGS = new Set([
+  "-e",
+  "--env",
+  "--env-file",
+  "-v",
+  "--volume",
+  "--mount",
+  "-p",
+  "--publish",
+  "--name",
+  "--network",
+  "--net",
+  "-w",
+  "--workdir",
+  "-u",
+  "--user",
+  "--entrypoint",
+  "--platform",
+  "--pid",
+  "--label",
+  "-l",
+  "--hostname",
+  "-h",
+  "--pull",
+  "--restart",
+  "--memory",
+  "-m",
+  "--cpus",
+  "--cap-add",
+  "--cap-drop",
+  "--security-opt",
+]);
+
+function extractContainerRunImage(command: string, args: readonly string[]): string | undefined {
+  const baseCmd = command.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  if (baseCmd !== "docker" && baseCmd !== "podman") return undefined;
+  const runIdx = args.findIndex((a) => a === "run");
+  if (runIdx === -1) return undefined;
+  for (let i = runIdx + 1; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (!arg) continue;
+    if (arg === "--") return args[i + 1];
+    if (arg.startsWith("-")) {
+      if (!arg.includes("=") && CONTAINER_RUN_VALUE_FLAGS.has(arg)) {
+        i++;
+      }
+      continue;
+    }
+    return arg;
+  }
+  return undefined;
+}
+
 function findUnpinnedPackageRunner(command: string, args: readonly string[]): string | undefined {
   const baseCmd = command.split(/[\\/]/).pop()?.toLowerCase() ?? "";
   if (baseCmd === "npx" || baseCmd === "bunx" || baseCmd === "pnpx") {
@@ -122,6 +175,47 @@ function findUnpinnedPackageRunner(command: string, args: readonly string[]): st
       if (!arg || arg.startsWith("-")) continue;
       const hasPin = /==|@/.test(arg) && !arg.endsWith("@latest");
       return hasPin ? undefined : `uvx ${arg}`;
+    }
+  }
+  const image = extractContainerRunImage(command, args);
+  if (image) {
+    if (image.includes("@sha256:")) return undefined;
+    // Split tag only after the last `/` so registry ports (`localhost:5000/img`) aren't mistaken for tags
+    const lastSlash = image.lastIndexOf("/");
+    const lastColon = image.lastIndexOf(":");
+    const hasTag = lastColon > lastSlash;
+    const tag = hasTag ? image.slice(lastColon + 1).toLowerCase() : "";
+    if (!hasTag || !tag || tag === "latest" || tag === "edge" || tag === "nightly") {
+      return `${baseCmd} run ${image}`;
+    }
+  }
+  return undefined;
+}
+
+function findDangerousContainerFlags(command: string, args: readonly string[]): string | undefined {
+  const baseCmd = command.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  if (baseCmd !== "docker" && baseCmd !== "podman") return undefined;
+  const runIdx = args.findIndex((a) => a === "run");
+  if (runIdx === -1) return undefined;
+  for (let i = runIdx + 1; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (arg === "--privileged") return "--privileged";
+    if (arg === "--pid=host" || (arg === "--pid" && args[i + 1] === "host")) {
+      return "--pid=host";
+    }
+    if (
+      arg === "--network=host" ||
+      arg === "--net=host" ||
+      ((arg === "--network" || arg === "--net") && args[i + 1] === "host")
+    ) {
+      return "--network=host";
+    }
+    if (arg === "-v" || arg === "--volume") {
+      const spec = args[i + 1] ?? "";
+      if (/^\/:(?!$)/.test(spec)) return `${arg} ${spec}`;
+    }
+    if (arg.startsWith("--volume=/:/") || arg.startsWith("-v=/:/")) {
+      return arg;
     }
   }
   return undefined;
@@ -250,7 +344,7 @@ export async function auditMcpConfig(
           suggestion: "Pin an exact version (e.g. `@scope/server@1.2.3` or `pkg==1.2.3`) and pair with `mcp-vet lock`.",
         });
       }
-      // MC004: Dangerous shell pipe invocation
+      // MC004: Dangerous shell pipe or privileged container invocation
       if (isDangerousShellInvocation(command, args)) {
         configFindings.push({
           code: "MC004",
@@ -259,6 +353,17 @@ export async function auditMcpConfig(
           title: "High-risk shell pipeline in MCP server command",
           message: `Server \`${serverName}\` invokes a shell pipeline fetching or decoding remote code at launch.`,
           suggestion: "Replace pipe-to-shell commands with a pinned local binary or audited package.",
+        });
+      }
+      const dangerousContainer = findDangerousContainerFlags(command, args);
+      if (dangerousContainer) {
+        configFindings.push({
+          code: "MC004",
+          severity: "error",
+          server: serverName,
+          title: "Privileged or host-escaping container MCP server",
+          message: `Server \`${serverName}\` launches a container with dangerous flag \`${dangerousContainer}\`.`,
+          suggestion: "Drop privileged/host flags and mount only least-privilege project paths.",
         });
       }
     }
@@ -489,4 +594,83 @@ export function renderAuditMarkdown(report: ConfigAuditReport): string {
     lines.push(`| ${f.severity.toUpperCase()} | \`${f.code}\` | ${f.server} | ${f.message} |`);
   }
   return lines.join("\n");
+}
+
+/** Render a ConfigAuditReport as SARIF 2.1.0 JSON for GitHub Code Scanning. */
+export function renderAuditSarif(report: ConfigAuditReport, version = "1.2.0"): string {
+  const levelFor = (sev: Severity): "error" | "warning" | "note" =>
+    sev === "error" ? "error" : sev === "warning" ? "warning" : "note";
+
+  const rulesMap = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      shortDescription: { text: string };
+      help: { text: string };
+      defaultConfiguration: { level: string };
+    }
+  >();
+
+  const results: Array<{
+    ruleId: string;
+    level: string;
+    message: { text: string };
+    locations: Array<{ physicalLocation: { artifactLocation: { uri: string } } }>;
+  }> = [];
+
+  const addFinding = (
+    code: string,
+    severity: Severity,
+    title: string,
+    message: string,
+    suggestion: string,
+  ): void => {
+    const level = levelFor(severity);
+    if (!rulesMap.has(code)) {
+      rulesMap.set(code, {
+        id: code,
+        name: code,
+        shortDescription: { text: title },
+        help: { text: suggestion || title },
+        defaultConfiguration: { level },
+      });
+    }
+    results.push({
+      ruleId: code,
+      level,
+      message: { text: suggestion ? `${message} Fix: ${suggestion}` : message },
+      locations: [{ physicalLocation: { artifactLocation: { uri: report.source } } }],
+    });
+  };
+
+  for (const f of report.configFindings) {
+    addFinding(f.code, f.severity, f.title, f.message, f.suggestion);
+  }
+  for (const f of report.toolFindings) {
+    addFinding(f.code, f.severity, f.title, `[${f.server}] ${f.message}`, f.suggestion);
+  }
+
+  return JSON.stringify(
+    {
+      $schema:
+        "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
+      version: "2.1.0",
+      runs: [
+        {
+          tool: {
+            driver: {
+              name: "mcp-vet (audit)",
+              version,
+              informationUri: "https://github.com/lostxiaoq/mcp-vet",
+              rules: [...rulesMap.values()],
+            },
+          },
+          results,
+        },
+      ],
+    },
+    null,
+    2,
+  );
 }

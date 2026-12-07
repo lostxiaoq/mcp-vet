@@ -5,6 +5,7 @@ import {
   auditMcpConfigFile,
   renderAuditJson,
   renderAuditMarkdown,
+  renderAuditSarif,
   renderAuditTerminal,
 } from "./audit.js";
 import { renderBadgeJson, renderBadgeSvg } from "./badge.js";
@@ -39,7 +40,7 @@ import { renderRuleDetail, renderRulesTable } from "./rules.js";
 import type { VetOptions, VetReport } from "./types.js";
 import { vetTools } from "./vet.js";
 
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 
 const CI_WORKFLOW_SNIPPET = `name: MCP Schema Vet
 
@@ -89,6 +90,7 @@ Options:
   --url <URL>                                 For \`lock\` / \`verify\`: probe a live Streamable HTTP/SSE server
   --fail-on-warning                           Exit 1 on warnings in addition to errors
   --fail-on-breaking                          For \`diff\`: exit 1 if breaking schema changes exist
+  --max-token-delta <n>                       For \`diff\`: exit 1 if schema token growth exceeds <n>
   --write                                     For \`fix\`: overwrite the input file in place
   --output <FILE>                             Write rendered report / badge / fixed snapshot to a file
   --header <Name: Value>                      For \`probe-url\`: custom HTTP header (repeatable, never logged)
@@ -113,6 +115,7 @@ interface ParsedCliArgs {
   format?: OutputFormat;
   maxTools?: number;
   maxTokens?: number;
+  maxTokenDelta?: number;
   ignoreRules: string[];
   headers: Record<string, string>;
   label: string;
@@ -200,6 +203,8 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       result.maxTools = Number(mainArgs[++i]);
     } else if (arg === "--max-tokens") {
       result.maxTokens = Number(mainArgs[++i]);
+    } else if (arg === "--max-token-delta") {
+      result.maxTokenDelta = Number(mainArgs[++i]);
     } else if (arg === "--timeout") {
       result.timeoutMs = Number(mainArgs[++i]);
     } else if (arg === "--top") {
@@ -368,7 +373,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         ? renderAuditJson(auditReport)
         : parsed.format === "markdown"
           ? renderAuditMarkdown(auditReport)
-          : renderAuditTerminal(auditReport);
+          : parsed.format === "sarif"
+            ? renderAuditSarif(auditReport, VERSION)
+            : renderAuditTerminal(auditReport);
     if (parsed.output) {
       await writeTextOutput(parsed.output, rendered);
     } else {
@@ -396,6 +403,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     const diff = diffToolSchemas(beforeTools, afterTools, {
       beforeSource: beforePath,
       afterSource: afterPath,
+      ...(parsed.maxTokenDelta !== undefined ? { maxTokenDelta: parsed.maxTokenDelta } : {}),
     });
     const out =
       parsed.format === "json"
@@ -403,8 +411,15 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         : parsed.format === "markdown"
           ? renderDiffMarkdown(diff)
           : renderDiffTerminal(diff);
-    process.stdout.write(`${out}\n`);
-    return parsed.failOnBreaking && diff.hasBreakingChanges ? 1 : 0;
+    if (parsed.output) {
+      await writeTextOutput(parsed.output, out);
+    } else {
+      process.stdout.write(`${out}\n`);
+    }
+    if ((parsed.failOnBreaking && diff.hasBreakingChanges) || diff.tokenDeltaExceeded) {
+      return 1;
+    }
+    return 0;
   }
 
   if (parsed.command === "lock" || parsed.command === "verify") {

@@ -15,6 +15,7 @@ import {
   loadProjectConfig,
   probeHttpMcpServer,
   probeStdioMcpServer,
+  renderAuditSarif,
   renderBadgeJson,
   renderBadgeSvg,
   renderDiffMarkdown,
@@ -1201,5 +1202,136 @@ rl.on("line", (line) => {
     assert.equal(recheck.providers.openai.compatible, true);
     assert.equal(recheck.providers.gemini.compatible, true);
     assert.equal(recheck.findings.filter((f) => f.severity === "error").length, 0);
+  });
+
+  it("audits unpinned Docker images (MC002), privileged containers (MC004), and exports audit SARIF 2.1.0", async () => {
+    const report = await auditMcpConfig(
+      {
+        mcpServers: {
+          pinned_tag: {
+            command: "docker",
+            args: ["run", "-i", "--rm", "-e", "PG_URL", "mcp/postgres:1.4.2"],
+          },
+          pinned_digest: {
+            command: "docker",
+            args: ["run", "-i", "--rm", "ghcr.io/org/mcp@sha256:abcdef1234567890"],
+          },
+          unpinned_tagless: {
+            command: "docker",
+            args: ["run", "-i", "--rm", "-e", "API_KEY", "mcp/postgres"],
+          },
+          unpinned_latest: {
+            command: "podman",
+            args: ["run", "-i", "--rm", "localhost:5000/org/mcp-srv:latest"],
+          },
+          unpinned_port_no_tag: {
+            command: "docker",
+            args: ["run", "-i", "--rm", "localhost:5000/org/mcp-srv"],
+          },
+          dangerous_priv: {
+            command: "docker",
+            args: ["run", "--privileged", "-v", "/:/host", "mcp/postgres:1.4.2"],
+          },
+        },
+      },
+      { source: ".mcp.json" },
+    );
+
+    const mc002Servers = report.configFindings
+      .filter((f) => f.code === "MC002")
+      .map((f) => f.server)
+      .sort();
+    assert.deepEqual(mc002Servers, [
+      "unpinned_latest",
+      "unpinned_port_no_tag",
+      "unpinned_tagless",
+    ]);
+
+    const mc004 = report.configFindings.filter((f) => f.code === "MC004");
+    assert.equal(mc004.length, 1);
+    assert.equal(mc004[0]?.server, "dangerous_priv");
+    assert.equal(report.ok, false);
+
+    const sarif = JSON.parse(renderAuditSarif(report, "1.2.0")) as {
+      version: string;
+      runs: Array<{ tool: { driver: { name: string } }; results: Array<{ ruleId: string }> }>;
+    };
+    assert.equal(sarif.version, "2.1.0");
+    assert.equal(sarif.runs[0]?.tool.driver.name, "mcp-vet (audit)");
+    assert.ok(sarif.runs[0]?.results.some((r) => r.ruleId === "MC002"));
+    assert.ok(sarif.runs[0]?.results.some((r) => r.ruleId === "MC004"));
+  });
+
+  it("enforces --max-token-delta and writes --output in mcp-vet diff", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mcp-vet-diff-gate-"));
+    try {
+      const beforePath = join(dir, "before.json");
+      const afterPath = join(dir, "after.json");
+      const outPath = join(dir, "out", "diff.md");
+      const beforeTools: McpToolDefinition[] = [
+        {
+          name: "ping",
+          description: "Check server health status.",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ];
+      const afterTools: McpToolDefinition[] = [
+        ...beforeTools,
+        {
+          name: "bulk_export",
+          description: "Export full structured analytics records with custom filter rules and sorting.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              dataset: { type: "string", description: "Target analytics dataset identifier." },
+              columns: {
+                type: "array",
+                description: "Explicit columns to include in the exported report.",
+                items: { type: "string" },
+              },
+            },
+          },
+        },
+      ];
+      await writeFile(beforePath, JSON.stringify({ tools: beforeTools }), "utf8");
+      await writeFile(afterPath, JSON.stringify({ tools: afterTools }), "utf8");
+
+      const rcFail = await runCli([
+        "diff",
+        beforePath,
+        afterPath,
+        "--format",
+        "markdown",
+        "--max-token-delta",
+        "10",
+        "--output",
+        outPath,
+      ]);
+      assert.equal(rcFail, 1);
+      const md = await readFile(outPath, "utf8");
+      assert.ok(md.includes("TOKEN GROWTH EXCEEDED"));
+      assert.ok(md.includes("Token Growth Gate Failed"));
+
+      const rcPass = await runCli([
+        "diff",
+        beforePath,
+        afterPath,
+        "--format",
+        "json",
+        "--max-token-delta",
+        "500",
+        "--output",
+        join(dir, "diff.json"),
+      ]);
+      assert.equal(rcPass, 0);
+      const diffJson = JSON.parse(await readFile(join(dir, "diff.json"), "utf8")) as {
+        tokenDeltaExceeded: boolean;
+        maxTokenDelta: number;
+      };
+      assert.equal(diffJson.tokenDeltaExceeded, false);
+      assert.equal(diffJson.maxTokenDelta, 500);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

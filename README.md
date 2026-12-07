@@ -8,7 +8,7 @@
 
 ![mcp-vet terminal demo](assets/demo.svg)
 
-`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library (`v1.0.0`, Production/Stable) that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), over Streamable HTTP / SSE (`probe-url`), or across an entire **`.mcp.json` / `claude_desktop_config.json` / `.vscode/mcp.json` multi-server config (`audit`)** — and checks every tool against **Anthropic Claude, OpenAI GPT (including `--strict-openai` Structured Outputs), and Google Gemini** compatibility & security rules (`MV001`–`MV018`, `MC001`–`MC005`), plus breaking-change schema diffs (`diff`), calibrated config generation (`init`), and SHA-256 rug-pull integrity lockfiles (`lock` / `verify`).
+`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library (`v1.2.0`, Production/Stable) that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), over Streamable HTTP / SSE (`probe-url`), or across an entire **`.mcp.json` / `claude_desktop_config.json` / `.vscode/mcp.json` multi-server config (`audit`, including Docker/Podman image pin & privilege checks + SARIF 2.1.0)** — and checks every tool against **Anthropic Claude, OpenAI GPT (including `--strict-openai` Structured Outputs), and Google Gemini** compatibility & security rules (`MV001`–`MV018`, `MC001`–`MC005`), plus breaking-change & token-growth schema diffs (`diff --max-token-delta`), calibrated config generation (`init`), and SHA-256 rug-pull integrity lockfiles (`lock` / `verify`).
 
 ## Why?
 
@@ -25,7 +25,7 @@ MCP servers frequently work in one client and mysteriously fail with HTTP 400 or
 
 ```bash
 # Audit an entire .mcp.json / claude_desktop_config.json / .vscode/mcp.json (secrets, unpinned npx/uvx, plaintext HTTP)
-npx mcp-vet audit .mcp.json
+npx mcp-vet audit .mcp.json --format sarif --output mcp-audit.sarif
 npx mcp-vet audit .mcp.json --probe --format markdown    # opt-in: live-probe all servers & catch cross-server tool collisions
 
 # Vet a saved MCP tools/list JSON snapshot (accepts [...], {tools:[...]}, or JSON-RPC envelope)
@@ -55,7 +55,7 @@ npx mcp-vet probe --save tools.snapshot.json -- python3 -m my_mcp_server
 npx mcp-vet probe-url https://mcp.example.com/mcp --header "Authorization: Bearer $TOKEN" --save tools.snapshot.json
 
 # Detect breaking tool-schema changes & token deltas between two snapshots (great for PR CI)
-npx mcp-vet diff main-tools.json pr-tools.json --format markdown --fail-on-breaking
+npx mcp-vet diff main-tools.json pr-tools.json --format markdown --fail-on-breaking --max-token-delta 500 --output diff.md
 
 # Generate a shields.io JSON endpoint payload or standalone SVG README badge
 npx mcp-vet badge examples/sample-tools.json --format json
@@ -94,7 +94,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/mcp-vet@v1.1.0
+- uses: lostxiaoq/mcp-vet@v1.2.0
   with:
     file: examples/sample-tools.json
     max-tools: 25
@@ -148,7 +148,7 @@ npm run build
 
 ## Companion Tools
 
-- **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** — Zero-dependency Python CLI & GitHub Action (`v1.0.0`) that audits hidden startup token overhead, Trojan Source, and mirror drift across `CLAUDE.md`, `AGENTS.md`, Cursor rules, Skills, and MCP configs (`CD001`–`CD013`).
+- **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** — Zero-dependency Python CLI & GitHub Action (`v1.2.0`) that audits hidden startup token overhead, project hooks/permissions, Trojan Source, and mirror drift across `CLAUDE.md`, `AGENTS.md`, Cursor rules, Skills, and MCP configs (`CD001`–`CD015`).
 - **[`skill-vet`](https://github.com/lostxiaoq/skill-vet)** — Zero-dependency Python security scanner, auto-fixer, lockfile verifier, & scaffolder for Agent Skills (`SKILL.md` & bundled scripts), catching hidden Unicode/BiDi Trojan Source, supply-chain shell/script risks, symlink escapes, plaintext secrets, and trigger overlap (`SV001`–`SV012`).
 
 ## License

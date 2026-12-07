@@ -4,6 +4,7 @@ export {
   extractServersFromConfig,
   renderAuditJson,
   renderAuditMarkdown,
+  renderAuditSarif,
   renderAuditTerminal,
 } from "./audit.js";
 export type {
