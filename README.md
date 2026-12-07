@@ -124,9 +124,10 @@ npm test
 npm run build
 ```
 
-## Companion Tool
+## Companion Tools
 
 - **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** — Zero-dependency Python CLI & GitHub Action that audits hidden startup token overhead across `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Cursor `.mdc` rules, Agent Skills, and MCP configs (`CD001`–`CD010`).
+- **[`skill-vet`](https://github.com/lostxiaoq/skill-vet)** — Zero-dependency Python security scanner & quality linter for Agent Skills (`SKILL.md` & bundled scripts), catching hidden Unicode/BiDi Trojan Source, supply-chain shell risks, plaintext secrets, broken links, and trigger overlap (`SV001`–`SV010`).
 
 ## License
 
