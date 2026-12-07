@@ -12,6 +12,16 @@ import {
 import { fixToolSchemas, renderFixSummary } from "./fix.js";
 import { renderHtml } from "./html.js";
 import {
+  DEFAULT_LOCK_FILENAME,
+  buildToolsLock,
+  loadToolsLockfile,
+  renderLockVerifyJson,
+  renderLockVerifyMarkdown,
+  renderLockVerifyTerminal,
+  verifyToolsLock,
+  writeToolsLockfile,
+} from "./lock.js";
+import {
   loadToolsFromFile,
   probeHttpMcpServer,
   probeStdioMcpServer,
@@ -23,7 +33,7 @@ import { renderRuleDetail, renderRulesTable } from "./rules.js";
 import type { VetOptions, VetReport } from "./types.js";
 import { vetTools } from "./vet.js";
 
-const VERSION = "0.6.0";
+const VERSION = "0.7.0";
 
 const CI_WORKFLOW_SNIPPET = `name: MCP Schema Vet
 
@@ -55,8 +65,10 @@ Usage:
   mcp-vet probe [options] -- <cmd> [args...]  Spawn a stdio MCP server and vet live tools/list
   mcp-vet probe-url <url> [options]           Probe a Streamable HTTP / SSE MCP endpoint
   mcp-vet diff <before.json> <after.json>     Detect breaking tool-schema changes & token deltas
+  mcp-vet lock <tools.json> [options]         Generate SHA-256 lockfile to prevent MCP rug-pulls
+  mcp-vet verify <tools.json> [options]       Verify snapshot or live server against SHA-256 lockfile
   mcp-vet badge <tools.json> [options]        Generate a shields.io JSON or standalone SVG badge
-  mcp-vet explain [CODE]                      List all rules (MV001–MV015) or explain one code
+  mcp-vet explain [CODE]                      List all rules (MV001–MV016) or explain one code
   mcp-vet init-ci                             Print a ready-to-use GitHub Actions workflow snippet
 
 Options:
@@ -65,6 +77,8 @@ Options:
   --max-tokens <n>                            Max total schema tokens before MV012 (default: 8000)
   --ignore-rule <CODE>                        Suppress a rule code (repeatable)
   --strict-openai                             Enable MV015 OpenAI strict mode (Structured Outputs) checks/fixes
+  --lock <FILE>                               For \`verify\`: lockfile path (default: mcp-tools.lock.json)
+  --url <URL>                                 For \`lock\` / \`verify\`: probe a live Streamable HTTP/SSE server
   --fail-on-warning                           Exit 1 on warnings in addition to errors
   --fail-on-breaking                          For \`diff\`: exit 1 if breaking schema changes exist
   --write                                     For \`fix\`: overwrite the input file in place
@@ -93,6 +107,8 @@ interface ParsedCliArgs {
   label: string;
   output?: string;
   save?: string;
+  lockFile?: string;
+  url?: string;
   write: boolean;
   noConfig: boolean;
   strictOpenAI: boolean;
@@ -177,6 +193,14 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       const val = mainArgs[++i];
       if (!val) throw new Error("Missing value for --save");
       result.save = val;
+    } else if (arg === "--lock") {
+      const val = mainArgs[++i];
+      if (!val) throw new Error("Missing value for --lock");
+      result.lockFile = val;
+    } else if (arg === "--url") {
+      const val = mainArgs[++i];
+      if (!val) throw new Error("Missing value for --url");
+      result.url = val;
     } else if (arg === "--ignore-rule") {
       const code = mainArgs[++i];
       if (code) result.ignoreRules.push(code);
@@ -282,6 +306,75 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           : renderDiffTerminal(diff);
     process.stdout.write(`${out}\n`);
     return parsed.failOnBreaking && diff.hasBreakingChanges ? 1 : 0;
+  }
+
+  if (parsed.command === "lock" || parsed.command === "verify") {
+    let tools;
+    let sourceLabel: string;
+    if (parsed.probeCmd.length > 0) {
+      const [cmd, ...cmdArgs] = parsed.probeCmd;
+      if (!cmd) {
+        process.stderr.write(`Usage: mcp-vet ${parsed.command} [options] -- <cmd> [args...]\n`);
+        return 2;
+      }
+      tools = await probeStdioMcpServer(cmd, cmdArgs, parsed.timeoutMs);
+      sourceLabel = `stdio:${cmd}`;
+    } else if (parsed.url) {
+      tools = await probeHttpMcpServer(parsed.url, {
+        headers: parsed.headers,
+        timeoutMs: parsed.timeoutMs,
+      });
+      sourceLabel = sanitizeUrlForDisplay(parsed.url);
+    } else {
+      const filePath = parsed.positionals[0];
+      if (!filePath) {
+        process.stderr.write(
+          `Usage: mcp-vet ${parsed.command} <tools.json> | --url <url> | -- <cmd> [args...]\n`,
+        );
+        return 2;
+      }
+      tools = await loadToolsFromFile(filePath);
+      sourceLabel = filePath;
+    }
+
+    if (parsed.command === "lock") {
+      const lock = buildToolsLock(tools);
+      if (parsed.output === "-") {
+        process.stdout.write(`${JSON.stringify(lock, null, 2)}\n`);
+        return 0;
+      }
+      const dest = parsed.output ?? DEFAULT_LOCK_FILENAME;
+      await writeToolsLockfile(lock, dest);
+      process.stdout.write(
+        `Wrote ${dest} (${lock.tools.length} tool(s), serverSha256=${lock.serverSha256.slice(0, 12)}…).\n`,
+      );
+      return 0;
+    }
+
+    const lockPath = parsed.lockFile ?? DEFAULT_LOCK_FILENAME;
+    let expectedLock;
+    try {
+      expectedLock = await loadToolsLockfile(lockPath);
+    } catch (err) {
+      process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
+      return 2;
+    }
+    const vreport = verifyToolsLock(tools, expectedLock, {
+      source: sourceLabel,
+      lockfile: lockPath,
+    });
+    const rendered =
+      parsed.format === "json"
+        ? renderLockVerifyJson(vreport)
+        : parsed.format === "markdown"
+          ? renderLockVerifyMarkdown(vreport)
+          : renderLockVerifyTerminal(vreport);
+    if (parsed.output) {
+      await writeTextOutput(parsed.output, rendered);
+    } else {
+      process.stdout.write(`${rendered}\n`);
+    }
+    return vreport.ok ? 0 : 1;
   }
 
   const cfg = parsed.noConfig ? {} : await loadProjectConfig();

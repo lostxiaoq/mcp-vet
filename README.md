@@ -8,7 +8,7 @@
 
 ![mcp-vet terminal demo](assets/demo.svg)
 
-`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), or over Streamable HTTP / SSE (`probe-url`) — and checks every tool against **Anthropic Claude, OpenAI GPT (including `--strict-openai` Structured Outputs), and Google Gemini** compatibility rules (`MV001`–`MV015`), plus breaking-change schema diffs (`diff`).
+`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), or over Streamable HTTP / SSE (`probe-url`) — and checks every tool against **Anthropic Claude, OpenAI GPT (including `--strict-openai` Structured Outputs), and Google Gemini** compatibility & tool-poisoning security rules (`MV001`–`MV016`), plus breaking-change schema diffs (`diff`) and SHA-256 rug-pull integrity lockfiles (`lock` / `verify`).
 
 ## Why?
 
@@ -26,6 +26,11 @@ MCP servers frequently work in one client and mysteriously fail with HTTP 400 or
 ```bash
 # Vet a saved MCP tools/list JSON snapshot (accepts [...], {tools:[...]}, or JSON-RPC envelope)
 npx mcp-vet check examples/sample-tools.json
+
+# Pin audited MCP tools with a SHA-256 lockfile and verify against silent rug-pulls (snapshot, stdio, or HTTP)
+npx mcp-vet lock tools.json --output mcp-tools.lock.json
+npx mcp-vet verify tools.json --lock mcp-tools.lock.json
+npx mcp-vet verify --lock mcp-tools.lock.json -- node ./dist/server.js
 
 # Audit OpenAI strict mode (Structured Outputs) compatibility (MV015) and auto-fix recursively
 npx mcp-vet check tools.json --strict-openai
@@ -82,7 +87,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/mcp-vet@v0.6.0
+- uses: lostxiaoq/mcp-vet@v0.7.0
   with:
     file: examples/sample-tools.json
     max-tools: 25
@@ -91,7 +96,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
     fail-on-warning: "false"
 ```
 
-## Diagnostic Rules (`MV001`–`MV015`)
+## Diagnostic Rules (`MV001`–`MV016`)
 
 | Code | Severity | Providers | What it catches |
 |---|---|---|---|
@@ -110,6 +115,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 | `MV013` | Error | Claude, OpenAI, Gemini | Duplicate tool `name` registered more than once in `tools/list` |
 | `MV014` | Error | All / Gemini | Empty `enum`, `enum` value type mismatch, or non-string `enum` (rejected by Gemini) |
 | `MV015` | Error | OpenAI (`--strict-openai`) | Missing `additionalProperties: false`, optional fields absent from `required`, or nested `oneOf` |
+| `MV016` | Error | Claude, OpenAI, Gemini | Suspected MCP tool poisoning (hidden Unicode/BiDi, `<IMPORTANT>`/`<SYSTEM>` tags, stealth or credential-file exfiltration directives) |
 
 ## Library API
 

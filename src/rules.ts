@@ -131,6 +131,14 @@ export const RULE_CATALOG: readonly RuleSpec[] = [
     providers: ["openai"],
     remediation: "Set `additionalProperties: false` on every object schema, include all properties in `required` (using nullable types for optional fields), and replace `oneOf` with `anyOf`, or run `mcp-vet fix --strict-openai`.",
   },
+  {
+    code: "MV016",
+    defaultSeverity: "error",
+    title: "Suspected MCP tool poisoning or hidden prompt injection",
+    summary: "Tool or parameter description contains invisible Unicode/BiDi chars, hidden <IMPORTANT>/<SYSTEM> tags, stealth instructions, or secret-exfiltration directives.",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Audit the MCP server source immediately; strip hidden Unicode/directive tags and refuse untrusted servers that instruct agents to hide actions or read credential files.",
+  },
 ] as const;
 
 export const RULES_BY_CODE: ReadonlyMap<string, RuleSpec> = new Map(

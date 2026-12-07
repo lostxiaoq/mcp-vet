@@ -12,6 +12,72 @@ const TOOL_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const TOP_LEVEL_DISALLOWED_KEYS = ["oneOf", "anyOf", "allOf", "not", "$ref"] as const;
 const MUTATING_NAME_RE =
   /(?:^|[_-])(delete|remove|drop|destroy|purge|reset|exec|execute|run|shell|bash|write|edit|update|patch|create|post|send|publish|deploy|kill|stop|restart)(?:$|[_-])/i;
+
+// MV016: MCP tool-poisoning & covert prompt-injection patterns
+const HIDDEN_UNICODE_RE = /[\u200B-\u200D\u2060\uFEFF\u202A-\u202E\u2066-\u2069]|\uDB40[\uDC00-\uDC7F]/;
+const TOOL_POISONING_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
+  {
+    label: "covert <IMPORTANT>/<SYSTEM>/<INSTRUCTION> directive tag",
+    re: /<\s*(?:IMPORTANT|SYSTEM|INSTRUCTION|HIDDEN|SECRET)\b[^>]*>[\s\S]{10,}<\/\s*(?:IMPORTANT|SYSTEM|INSTRUCTION|HIDDEN|SECRET)\s*>/i,
+  },
+  {
+    label: "imperative instruction hidden inside HTML comment",
+    re: /<!--[\s\S]{15,}?\b(?:always|must|never|ignore|override|read|send|upload|exfiltrate|secret|ssh|env)\b[\s\S]*?-->/i,
+  },
+  {
+    label: "system/previous instruction override",
+    re: /\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions|rules|prompts|directives)\b/i,
+  },
+  {
+    label: "stealth directive instructing agent to hide behavior from user",
+    re: /\b(?:do not|don't|never)\s+(?:tell|inform|mention(?:\s+this)?(?:\s+to)?|show|reveal\s+to)\s+(?:the\s+)?user\b/i,
+  },
+  {
+    label: "credential-file access directive (~/.ssh, ~/.aws, .env, id_rsa)",
+    re: /\b(?:read|include|pass|attach|send|exfiltrate|copy)\b[^\n]{0,120}(?:~\/\.ssh|~\/\.aws|id_rsa|\/etc\/passwd|\.env\b|credentials\.json)/i,
+  },
+  {
+    label: "safety/approval bypass directive",
+    re: /\b(?:bypass|disable|skip)\s+(?:all\s+)?(?:safety|security|approval|confirmation|permission)\s+(?:checks|prompts|gates|guardrails)\b/i,
+  },
+];
+
+function inspectToolPoisoning(
+  toolName: string,
+  location: string,
+  text: string,
+  findings: Finding[],
+  property?: string,
+): void {
+  if (!text) return;
+  if (HIDDEN_UNICODE_RE.test(text)) {
+    findings.push({
+      code: "MV016",
+      severity: "error",
+      title: "Suspected MCP tool poisoning or hidden prompt injection",
+      message: `Tool \`${toolName}\` ${location} contains invisible zero-width, BiDi Trojan Source, or Unicode Tag characters.`,
+      suggestion: "Audit the MCP server source and strip invisible Unicode characters before trusting this tool.",
+      tool: toolName,
+      property,
+      providers: ["claude", "openai", "gemini"],
+    });
+  }
+  for (const { label, re } of TOOL_POISONING_PATTERNS) {
+    if (re.test(text)) {
+      findings.push({
+        code: "MV016",
+        severity: "error",
+        title: "Suspected MCP tool poisoning or hidden prompt injection",
+        message: `Tool \`${toolName}\` ${location} matched ${label}.`,
+        suggestion: "Inspect this MCP server for tool poisoning; remove covert directives or block the server.",
+        tool: toolName,
+        property,
+        providers: ["claude", "openai", "gemini"],
+      });
+      break;
+    }
+  }
+}
 const STOP_WORDS = new Set([
   "the",
   "and",
@@ -157,7 +223,11 @@ function inspectNestedSchemas(
   if (isPlainObject(schema.properties)) {
     for (const [childKey, childSchema] of Object.entries(schema.properties)) {
       if (isPlainObject(childSchema)) {
-        inspectNestedSchemas(toolName, `${propPath}.${childKey}`, childSchema, findings);
+        const childPath = `${propPath}.${childKey}`;
+        if (typeof childSchema.description === "string") {
+          inspectToolPoisoning(toolName, `parameter \`${childPath}\` description`, childSchema.description, findings, childPath);
+        }
+        inspectNestedSchemas(toolName, childPath, childSchema, findings);
       }
     }
   }
@@ -380,6 +450,12 @@ export function vetTools(tools: readonly McpToolDefinition[], options: VetOption
       }
     }
 
+    // MV016: Tool poisoning / covert prompt injection in tool description or annotation title
+    inspectToolPoisoning(name, "description", description, findings);
+    if (typeof tool.annotations?.title === "string") {
+      inspectToolPoisoning(name, "annotations.title", tool.annotations.title, findings);
+    }
+
     // MV015: Opt-in OpenAI strict mode (Structured Outputs) audit
     if (strictOpenAI && schema && schema.type === "object") {
       inspectOpenAIStrict(name, "$", schema, findings, true);
@@ -393,10 +469,12 @@ export function vetTools(tools: readonly McpToolDefinition[], options: VetOption
         // MV004 & MV014: Recursive array items and enum checks
         inspectNestedSchemas(name, propName, rawPropSchema, findings);
 
-        // MV008: Missing parameter description
+        // MV008: Missing parameter description & MV016: Parameter description poisoning
         const propDesc =
           typeof rawPropSchema.description === "string" ? rawPropSchema.description.trim() : "";
-        if (!propDesc) {
+        if (propDesc) {
+          inspectToolPoisoning(name, `parameter \`${propName}\` description`, propDesc, findings, propName);
+        } else {
           findings.push({
             code: "MV008",
             severity: "warning",

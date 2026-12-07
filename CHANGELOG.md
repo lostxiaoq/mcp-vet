@@ -2,6 +2,12 @@
 
 All notable changes to `mcp-vet` are documented in this file.
 
+## [0.7.0] - 2026-12-07
+
+### Added
+- **MCP Tool Poisoning Audit (`MV016`)**: Automatically scans tool descriptions, nested parameter descriptions, and `annotations.title` for invisible Unicode/BiDi Trojan Source/Unicode Tag characters, covert `<IMPORTANT>`/`<SYSTEM>`/`<INSTRUCTION>` tags, imperative HTML comments, stealth "do not tell the user" directives, safety bypasses, and credential-file exfiltration prompts (`~/.ssh`, `~/.aws`, `.env`, `id_rsa`).
+- **SHA-256 Rug-Pull Integrity Lockfile (`mcp-vet lock` & `mcp-vet verify`)**: Canonical sorted-key SHA-256 hashing of every MCP tool's description, `inputSchema`, and annotations (`mcp-tools.lock.json`). Verifies saved snapshots, live stdio servers (`-- <cmd>`), or live Streamable HTTP/SSE servers (`--url <url>`) to catch silent post-approval rug-pulls, added rogue tools, or removed tools (exit `0` verified, `1` drift/rug-pull, `2` missing/invalid lockfile).
+
 ## [0.6.0] - 2026-12-07
 
 ### Added

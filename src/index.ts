@@ -12,6 +12,24 @@ export { fixToolSchemas, renderFixSummary } from "./fix.js";
 export type { AppliedFix, FixReport } from "./fix.js";
 export { renderHtml } from "./html.js";
 export {
+  DEFAULT_LOCK_FILENAME,
+  LOCK_SCHEMA_VERSION,
+  buildToolsLock,
+  canonicalJson,
+  loadToolsLockfile,
+  renderLockVerifyJson,
+  renderLockVerifyMarkdown,
+  renderLockVerifyTerminal,
+  verifyToolsLock,
+  writeToolsLockfile,
+} from "./lock.js";
+export type {
+  LockVerifyReport,
+  ToolDriftItem,
+  ToolLockEntry,
+  ToolsLockfile,
+} from "./lock.js";
+export {
   extractToolsFromPayload,
   loadToolsFromFile,
   probeHttpMcpServer,
