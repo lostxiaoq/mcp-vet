@@ -413,6 +413,64 @@ export function extractServersFromConfig(
   return out;
 }
 
+const RUNTIME_INJECTION_ENV_KEYS = new Set([
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
+  "DYLD_FORCE_FLAT_NAMESPACE",
+  "PYTHONSTARTUP",
+  "BASH_ENV",
+  "ENV",
+  "PROMPT_COMMAND",
+  "ZDOTDIR",
+  "RUBYOPT",
+  "PERL5OPT",
+  "JAVA_TOOL_OPTIONS",
+]);
+
+const DANGEROUS_NODE_OPTIONS_RE =
+  /(?:^|\s)(?:--require(?:\s|=)|-r(?:\s|$)|--import(?:\s|=)|--loader(?:\s|=)|--experimental-loader(?:\s|=)|--eval(?:\s|=)|-e(?:\s|$)|--insecure-http-parser\b)/;
+
+function findDangerousEnvVars(
+  env: Record<string, unknown>,
+): Array<{ key: string; reason: string }> {
+  const hits: Array<{ key: string; reason: string }> = [];
+  for (const [rawKey, rawVal] of Object.entries(env)) {
+    if (typeof rawVal !== "string") continue;
+    const val = rawVal.trim();
+    if (!val) continue;
+    const upper = rawKey.toUpperCase();
+
+    if (RUNTIME_INJECTION_ENV_KEYS.has(upper)) {
+      hits.push({ key: rawKey, reason: "runtime/linker code injection" });
+      continue;
+    }
+    if (upper === "NODE_OPTIONS" && DANGEROUS_NODE_OPTIONS_RE.test(val)) {
+      hits.push({ key: rawKey, reason: "Node.js preload/eval injection" });
+      continue;
+    }
+    const lowerVal = val.toLowerCase();
+    if (
+      (upper === "NODE_TLS_REJECT_UNAUTHORIZED" || upper === "PYTHONHTTPSVERIFY") &&
+      (lowerVal === "0" || lowerVal === "false")
+    ) {
+      hits.push({ key: rawKey, reason: "TLS certificate verification disabled" });
+      continue;
+    }
+    if (
+      (upper === "GIT_SSL_NO_VERIFY" ||
+        upper === "CURL_INSECURE" ||
+        upper === "TLS_INSECURE" ||
+        upper === "INSECURE_SKIP_VERIFY") &&
+      (lowerVal === "1" || lowerVal === "true" || lowerVal === "yes")
+    ) {
+      hits.push({ key: rawKey, reason: "TLS certificate verification disabled" });
+    }
+  }
+  return hits;
+}
+
 /** Audit an in-memory MCP config payload statically, with optional live multi-server probing. */
 export async function auditMcpConfig(
   payload: unknown,
@@ -545,6 +603,20 @@ export async function auditMcpConfig(
           title: "Plaintext secret embedded in MCP command arguments or URL",
           message: `Server \`${serverName}\` embeds a literal credential in \`${loc}\` (value redacted).`,
           suggestion: "Pass credentials via `${ENV_VAR}` in `env` instead of CLI arguments (which are visible in process lists) and rotate the exposed token.",
+        });
+      }
+    }
+
+    // MC008: Dangerous runtime injection or TLS-disabling env vars (values never echoed)
+    if (!disabled && isPlainRecord(entry.env)) {
+      for (const hit of findDangerousEnvVars(entry.env)) {
+        configFindings.push({
+          code: "MC008",
+          severity: "error",
+          server: serverName,
+          title: "Dangerous runtime injection or TLS-bypass environment variable",
+          message: `Server \`${serverName}\` sets high-risk \`env.${hit.key}\` (${hit.reason}; value redacted).`,
+          suggestion: "Remove linker/preload injection variables and keep TLS certificate verification enabled in MCP server configs.",
         });
       }
     }
@@ -788,7 +860,7 @@ export function renderAuditMarkdown(report: ConfigAuditReport): string {
 }
 
 /** Render a ConfigAuditReport as SARIF 2.1.0 JSON for GitHub Code Scanning. */
-export function renderAuditSarif(report: ConfigAuditReport, version = "1.4.0"): string {
+export function renderAuditSarif(report: ConfigAuditReport, version = "1.5.0"): string {
   const levelFor = (sev: Severity): "error" | "warning" | "note" =>
     sev === "error" ? "error" : sev === "warning" ? "warning" : "note";
 

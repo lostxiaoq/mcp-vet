@@ -164,6 +164,14 @@ export const RULE_CATALOG: readonly RuleSpec[] = [
     remediation: "Set `readOnlyHint: false` on mutating tools and `destructiveHint: true` on destructive/executable tools so MCP clients never bypass human approval.",
   },
   {
+    code: "MV020",
+    defaultSeverity: "error",
+    title: "Invalid MCP tool outputSchema",
+    summary: "Tool `outputSchema` does not declare literal root `type: \"object\"` (e.g. array-valued `type`, non-object root, or bare `$ref`) or has invalid `required` entries.",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Ensure every declared `outputSchema` has literal `type: \"object\"` at its root and valid string `required` keys declared in `properties`.",
+  },
+  {
     code: "MC001",
     defaultSeverity: "error",
     title: "Possible plaintext secret in MCP config env or headers",
@@ -218,6 +226,14 @@ export const RULE_CATALOG: readonly RuleSpec[] = [
     summary: "A Docker/Podman MCP server bind-mounts a container socket (`docker.sock`/`podman.sock`) or sensitive host credentials (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `/etc/shadow`).",
     providers: ["claude", "openai", "gemini"],
     remediation: "Remove container-socket and host credential mounts; restrict container bind mounts to minimal workspace directories.",
+  },
+  {
+    code: "MC008",
+    defaultSeverity: "error",
+    title: "Dangerous runtime injection or TLS-bypass environment variable",
+    summary: "An active MCP server config sets linker/runtime preload variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `PYTHONSTARTUP`, `BASH_ENV`, `NODE_OPTIONS --require/--import`) or disables TLS verification (`NODE_TLS_REJECT_UNAUTHORIZED=0`, `GIT_SSL_NO_VERIFY=true`).",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Remove dynamic-linker/runtime injection env vars and re-enable TLS verification in `.mcp.json` / `.cursor/mcp.json`.",
   },
   {
     code: "MVLOCK",

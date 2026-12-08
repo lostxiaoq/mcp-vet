@@ -680,6 +680,59 @@ export function vetTools(tools: readonly McpToolDefinition[], options: VetOption
         });
       }
     }
+
+    // MV020: Invalid MCP outputSchema (root must be literal type: "object")
+    if (tool.outputSchema !== undefined) {
+      if (!isPlainObject(tool.outputSchema)) {
+        findings.push({
+          code: "MV020",
+          severity: "error",
+          title: "Invalid MCP tool outputSchema",
+          message: `Tool \`${name}\` declares a non-object \`outputSchema\`, which causes MCP SDK clients to reject the entire \`tools/list\` response.`,
+          suggestion: "Declare `outputSchema` as a JSON Schema object with literal `type: \"object\"` (or omit it for plain-text tools).",
+          tool: name,
+          providers: ["claude", "openai", "gemini"],
+        });
+      } else if (tool.outputSchema.type !== "object") {
+        const actual =
+          tool.outputSchema.type === undefined
+            ? "missing `type`"
+            : `\`type: ${JSON.stringify(tool.outputSchema.type)}\``;
+        findings.push({
+          code: "MV020",
+          severity: "error",
+          title: "Invalid MCP tool outputSchema",
+          message: `Tool \`${name}\` \`outputSchema\` has ${actual}; MCP requires the literal string \`type: "object"\` at the root of \`outputSchema\`.`,
+          suggestion: "Set root `outputSchema.type` to the literal string `\"object\"` (never an array like `[\"object\", \"null\"]`, `\"array\"`, or bare `$ref`).",
+          tool: name,
+          providers: ["claude", "openai", "gemini"],
+        });
+      } else if (Array.isArray(tool.outputSchema.required)) {
+        const nonStrings = tool.outputSchema.required.filter((k) => typeof k !== "string");
+        const props = isPlainObject(tool.outputSchema.properties) ? tool.outputSchema.properties : undefined;
+        const missingKeys =
+          props && tool.outputSchema.additionalProperties === false
+            ? tool.outputSchema.required.filter(
+                (k): k is string => typeof k === "string" && !Object.hasOwn(props, k),
+              )
+            : [];
+        if (nonStrings.length > 0 || missingKeys.length > 0) {
+          const detail =
+            nonStrings.length > 0
+              ? "contains non-string entries in `outputSchema.required`"
+              : `lists \`outputSchema.required\` key(s) absent from closed \`properties\`: ${missingKeys.join(", ")}`;
+          findings.push({
+            code: "MV020",
+            severity: "error",
+            title: "Invalid MCP tool outputSchema",
+            message: `Tool \`${name}\` ${detail}.`,
+            suggestion: "Ensure every `outputSchema.required` entry is a string declared in `outputSchema.properties`.",
+            tool: name,
+            providers: ["claude", "openai", "gemini"],
+          });
+        }
+      }
+    }
   }
 
   // MV017 (confusable tool names): same normalized identifier with different case/separators

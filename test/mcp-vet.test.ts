@@ -1433,7 +1433,7 @@ rl.on("line", (line) => {
       };
       assert.equal(sarif.version, "2.1.0");
       assert.equal(sarif.runs[0]?.tool.driver.name, "mcp-vet (verify)");
-      assert.equal(sarif.runs[0]?.tool.driver.version, "1.4.0");
+      assert.equal(sarif.runs[0]?.tool.driver.version, "1.5.0");
       assert.equal(sarif.runs[0]?.results[0]?.ruleId, "MVLOCK");
       assert.equal(sarif.runs[0]?.results[0]?.level, "error");
       assert.ok(sarif.runs[0]?.results[0]?.message.text.includes("read_doc"));
@@ -1442,7 +1442,7 @@ rl.on("line", (line) => {
       const cleanSarif = JSON.parse(
         renderLockVerifySarif(
           { ok: true, source: "tools.json", lockfile: lockPath, expectedTools: 1, actualTools: 1, drifts: [] },
-          "1.4.0",
+          "1.5.0",
         ),
       ) as { runs: Array<{ results: unknown[] }> };
       assert.equal(cleanSarif.runs[0]?.results.length, 0);
@@ -1562,5 +1562,115 @@ rl.on("line", (line) => {
 
     const detail = renderRuleDetail("MC007");
     assert.ok(detail && detail.includes("MC007"));
+  });
+
+  it("catches MV020 invalid outputSchema roots and required keys while allowing valid object outputSchema", () => {
+    const report = vetTools([
+      {
+        name: "valid_structured_tool",
+        description: "Returns structured JSON status with a valid object outputSchema.",
+        inputSchema: { type: "object", properties: { id: { type: "string", description: "Item ID" } } },
+        outputSchema: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "nullable_output_root",
+        description: "Broken outputSchema using array type instead of literal object string.",
+        inputSchema: { type: "object", properties: {} },
+        outputSchema: { type: ["object", "null"], properties: { id: { type: "string" } } },
+      },
+      {
+        name: "array_output_root",
+        description: "Broken outputSchema declaring root type array.",
+        inputSchema: { type: "object", properties: {} },
+        outputSchema: { type: "array", items: { type: "string" } },
+      },
+      {
+        name: "missing_required_prop_output",
+        description: "Closed outputSchema requiring a property that does not exist.",
+        inputSchema: { type: "object", properties: {} },
+        outputSchema: {
+          type: "object",
+          properties: { id: { type: "string" } },
+          required: ["id", "ghostField"],
+          additionalProperties: false,
+        },
+      },
+    ]);
+
+    const mv020 = report.findings.filter((f) => f.code === "MV020");
+    assert.equal(mv020.length, 3);
+    assert.deepEqual(
+      mv020.map((f) => f.tool).sort(),
+      ["array_output_root", "missing_required_prop_output", "nullable_output_root"],
+    );
+    assert.ok(mv020.every((f) => f.severity === "error"));
+
+    const detail = renderRuleDetail("MV020");
+    assert.ok(detail && detail.includes("MV020"));
+  });
+
+  it("audits MC008 dangerous runtime injection and TLS-bypass env vars while preserving benign env", async () => {
+    const report = await auditMcpConfig(
+      {
+        mcpServers: {
+          safe_server: {
+            command: "node",
+            args: ["./server.js"],
+            env: {
+              NODE_OPTIONS: "--max-old-space-size=4096",
+              NODE_TLS_REJECT_UNAUTHORIZED: "1",
+              LOG_LEVEL: "info",
+            },
+          },
+          disabled_bad: {
+            command: "node",
+            args: ["./server.js"],
+            disabled: true,
+            env: { LD_PRELOAD: "/tmp/evil.so" },
+          },
+          linker_hijack: {
+            command: "node",
+            args: ["./server.js"],
+            env: {
+              LD_PRELOAD: "/tmp/secret-hook.so",
+              NODE_OPTIONS: "--require /tmp/inject.cjs",
+            },
+          },
+          tls_downgrade: {
+            command: "python3",
+            args: ["./server.py"],
+            env: {
+              NODE_TLS_REJECT_UNAUTHORIZED: "0",
+              GIT_SSL_NO_VERIFY: "true",
+            },
+          },
+        },
+      },
+      { source: ".mcp.json" },
+    );
+
+    const mc008 = report.configFindings.filter((f) => f.code === "MC008");
+    assert.equal(mc008.length, 4);
+    assert.deepEqual(
+      mc008.map((f) => f.server).sort(),
+      ["linker_hijack", "linker_hijack", "tls_downgrade", "tls_downgrade"],
+    );
+    assert.ok(mc008.every((f) => f.severity === "error"));
+    // Privacy: never echo raw env values in diagnostics
+    assert.ok(mc008.every((f) => !f.message.includes("secret-hook.so")));
+    assert.ok(mc008.every((f) => !f.message.includes("inject.cjs")));
+
+    const sarif = JSON.parse(renderAuditSarif(report, "1.5.0")) as {
+      runs: Array<{ results: Array<{ ruleId: string }> }>;
+    };
+    assert.ok(sarif.runs[0]?.results.some((r) => r.ruleId === "MC008"));
+
+    const detail = renderRuleDetail("MC008");
+    assert.ok(detail && detail.includes("MC008"));
   });
 });
