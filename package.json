@@ -1,5 +1,5 @@
 {
-  "name": "mcp-vet",
+  "name": "@lostxiaoq/mcp-vet",
   "version": "1.6.0",
   "description": "Zero-dependency static & live linter for MCP server tool schemas — checks Claude, OpenAI & Gemini compatibility, LLM ergonomics, security annotations, and token budgets.",
   "license": "MIT",
@@ -24,6 +24,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "prepare": "npm run build",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "test": "tsc -p tsconfig.test.json && node --test .test-dist/test/*.test.js",
     "clean": "rm -rf dist .test-dist"

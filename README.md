@@ -24,56 +24,62 @@ MCP servers frequently work in one client and mysteriously fail with HTTP 400 or
 ## Quick Start
 
 ```bash
-# Audit an entire .mcp.json / claude_desktop_config.json / .vscode/mcp.json (secrets, unpinned npx/uvx, plaintext HTTP)
-npx mcp-vet audit .mcp.json --format sarif --output mcp-audit.sarif
-npx mcp-vet audit .mcp.json --probe --format markdown    # opt-in: live-probe all servers & catch cross-server tool collisions
+# Run directly from GitHub (works today, zero runtime dependencies)
+npx --yes github:lostxiaoq/mcp-vet check examples/sample-tools.json
+
+# Or install globally from GitHub (exposes the `mcp-vet` CLI)
+npm install -g github:lostxiaoq/mcp-vet
+
+# Audit an entire .mcp.json / claude_desktop_config.json / .vscode/mcp.json (secrets, unpinned npx/uvx, plaintext HTTP, cloud IMDS SSRF)
+mcp-vet audit .mcp.json --format sarif --output mcp-audit.sarif
+mcp-vet audit .mcp.json --probe --format markdown    # opt-in: live-probe all servers & catch cross-server tool collisions
 
 # Vet a saved MCP tools/list JSON snapshot (accepts [...], {tools:[...]}, or JSON-RPC envelope)
-npx mcp-vet check examples/sample-tools.json
+mcp-vet check examples/sample-tools.json
 
 # Pin audited MCP tools with a SHA-256 lockfile and verify against silent rug-pulls (snapshot, stdio, or HTTP)
-npx mcp-vet lock tools.json --output mcp-tools.lock.json
-npx mcp-vet verify tools.json --lock mcp-tools.lock.json
-npx mcp-vet verify --lock mcp-tools.lock.json -- node ./dist/server.js
+mcp-vet lock tools.json --output mcp-tools.lock.json
+mcp-vet verify tools.json --lock mcp-tools.lock.json
+mcp-vet verify --lock mcp-tools.lock.json -- node ./dist/server.js
 
 # Audit OpenAI strict mode (Structured Outputs) compatibility (MV015) and auto-fix recursively
-npx mcp-vet check tools.json --strict-openai
-npx mcp-vet fix tools.json --strict-openai --output tools.strict.json
+mcp-vet check tools.json --strict-openai
+mcp-vet fix tools.json --strict-openai --output tools.strict.json
 
 # Safely auto-fix unambiguous schema defects (MV002/003/004/009/010/014/015/018 — incl. $defs/$ref inlining) — dry-run by default
-npx mcp-vet fix tools.json
-npx mcp-vet fix tools.json --output tools.fixed.json
+mcp-vet fix tools.json
+mcp-vet fix tools.json --output tools.fixed.json
 
 # Output JSON, Markdown, SARIF 2.1.0, or a self-contained offline interactive HTML report
-npx mcp-vet check tools.json --format html --output mcp-vet-report.html
+mcp-vet check tools.json --format html --output mcp-vet-report.html
 
 # Spawn a live local stdio MCP server, run initialize + tools/list, and optionally save a canonical snapshot
-npx mcp-vet probe -- node ./dist/server.js
-npx mcp-vet probe --save tools.snapshot.json -- python3 -m my_mcp_server
+mcp-vet probe -- node ./dist/server.js
+mcp-vet probe --save tools.snapshot.json -- python3 -m my_mcp_server
 
 # Probe a remote Streamable HTTP / SSE MCP server (supports custom headers; never logged)
-npx mcp-vet probe-url https://mcp.example.com/mcp --header "Authorization: Bearer $TOKEN" --save tools.snapshot.json
+mcp-vet probe-url https://mcp.example.com/mcp --header "Authorization: Bearer $TOKEN" --save tools.snapshot.json
 
 # Detect breaking tool-schema changes & token deltas between two snapshots (great for PR CI)
-npx mcp-vet diff main-tools.json pr-tools.json --format markdown --fail-on-breaking --max-token-delta 500 --output diff.md
+mcp-vet diff main-tools.json pr-tools.json --format markdown --fail-on-breaking --max-token-delta 500 --output diff.md
 
 # Generate a shields.io JSON endpoint payload or standalone SVG README badge
-npx mcp-vet badge examples/sample-tools.json --format json
-npx mcp-vet badge examples/sample-tools.json --format svg --output mcp-vet-badge.svg
+mcp-vet badge examples/sample-tools.json --format json
+mcp-vet badge examples/sample-tools.json --format svg --output mcp-vet-badge.svg
 
 # Output JSON, GitHub PR Markdown, or SARIF 2.1.0 (for GitHub Code Scanning)
-npx mcp-vet check tools.json --format markdown
-npx mcp-vet check tools.json --format sarif > mcp-vet.sarif
+mcp-vet check tools.json --format markdown
+mcp-vet check tools.json --format sarif > mcp-vet.sarif
 
 # Inspect all diagnostic rules or get details for one rule code
-npx mcp-vet explain
-npx mcp-vet explain MV014
+mcp-vet explain
+mcp-vet explain MV014
 
 # Generate a calibrated .mcp-vet.json config from an existing tools/list snapshot
-npx mcp-vet init examples/sample-tools.json --headroom 15
+mcp-vet init examples/sample-tools.json --headroom 15
 
 # Print a ready-to-use GitHub Actions workflow snippet
-npx mcp-vet init-ci
+mcp-vet init-ci
 ```
 
 ### Configuration (`.mcp-vet.json` or `package.json`)
@@ -134,7 +140,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 ## Library API
 
 ```ts
-import { vetTools } from "mcp-vet";
+import { vetTools } from "@lostxiaoq/mcp-vet";
 
 const report = vetTools(tools, { maxTools: 20, maxTotalTokens: 6000 });
 console.log(report.grade, report.providers, report.findings);
