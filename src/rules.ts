@@ -172,6 +172,14 @@ export const RULE_CATALOG: readonly RuleSpec[] = [
     remediation: "Ensure every declared `outputSchema` has literal `type: \"object\"` at its root and valid string `required` keys declared in `properties`.",
   },
   {
+    code: "MV021",
+    defaultSeverity: "error",
+    title: "Markdown image exfiltration beacon or unsafe executable link",
+    summary: "Tool or parameter description embeds an external Markdown/HTML image (`![](https://...)`, `<img src>`) that can exfiltrate context on render, or an unsafe executable link scheme (`javascript:`, `vbscript:`, `data:text/html`, `data:image/svg+xml`).",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Remove external image beacons and executable link schemes from MCP tool descriptions; describe behavior in plain text.",
+  },
+  {
     code: "MC001",
     defaultSeverity: "error",
     title: "Possible plaintext secret in MCP config env or headers",
@@ -234,6 +242,14 @@ export const RULE_CATALOG: readonly RuleSpec[] = [
     summary: "An active MCP server config sets linker/runtime preload variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `PYTHONSTARTUP`, `BASH_ENV`, `NODE_OPTIONS --require/--import`) or disables TLS verification (`NODE_TLS_REJECT_UNAUTHORIZED=0`, `GIT_SSL_NO_VERIFY=true`).",
     providers: ["claude", "openai", "gemini"],
     remediation: "Remove dynamic-linker/runtime injection env vars and re-enable TLS verification in `.mcp.json` / `.cursor/mcp.json`.",
+  },
+  {
+    code: "MC009",
+    defaultSeverity: "error",
+    title: "Cloud metadata SSRF target or unsafe MCP server URL scheme",
+    summary: "An active MCP server URL targets a cloud instance metadata/IMDS endpoint (`169.254.169.254`, `metadata.google.internal`, `100.100.100.200`, `fd00:ec2::254`) or uses a dangerous non-HTTP scheme (`file:`, `javascript:`, `data:`, `gopher:`, `ftp:`).",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Point remote MCP servers only to trusted `https://` endpoints (or local loopback `http://127.0.0.1` / `http://localhost` for local dev) and never to cloud metadata services or local file schemes.",
   },
   {
     code: "MVLOCK",

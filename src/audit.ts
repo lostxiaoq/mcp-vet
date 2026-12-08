@@ -76,6 +76,53 @@ const PLACEHOLDER_RE =
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
+const UNSAFE_MCP_URL_SCHEMES = new Set([
+  "file:",
+  "javascript:",
+  "vbscript:",
+  "data:",
+  "gopher:",
+  "dict:",
+  "ftp:",
+  "ldap:",
+  "ldaps:",
+]);
+
+const CLOUD_METADATA_HOSTS = new Set([
+  "169.254.169.254",
+  "169.254.170.2",
+  "169.254.169.253",
+  "169.254.169.123",
+  "100.100.100.200",
+  "metadata.google.internal",
+  "metadata.goog",
+  "metadata.azure.internal",
+  "instance-data",
+  "fd00:ec2::254",
+  "::ffff:169.254.169.254",
+  "::ffff:a9fe:a9fe",
+  "::ffff:100.100.100.200",
+  "::ffff:6464:64c8",
+]);
+
+function findUnsafeServerUrlReason(rawUrl: string): { detail: string; isScheme: boolean } | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return undefined;
+  }
+  const proto = parsed.protocol.toLowerCase();
+  if (UNSAFE_MCP_URL_SCHEMES.has(proto)) {
+    return { detail: `unsafe URL scheme \`${proto}\` (payload/path redacted)`, isScheme: true };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (CLOUD_METADATA_HOSTS.has(host) || host.endsWith(".metadata.google.internal")) {
+    return { detail: `cloud instance metadata / IMDS endpoint \`${host}\``, isScheme: false };
+  }
+  return undefined;
+}
+
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);
 }
@@ -633,6 +680,21 @@ export async function auditMcpConfig(
           suggestion: "Move API tokens out of MCP URLs into `headers` with `${ENV_VAR}` placeholders and rotate the exposed credential.",
         });
       }
+      // MC009: Cloud metadata SSRF target or unsafe URL scheme on active servers
+      if (!disabled) {
+        const unsafeUrl = findUnsafeServerUrlReason(rawUrl);
+        if (unsafeUrl) {
+          configFindings.push({
+            code: "MC009",
+            severity: "error",
+            server: serverName,
+            title: "Cloud metadata SSRF target or unsafe MCP server URL scheme",
+            message: `Server \`${serverName}\` points to ${unsafeUrl.detail}.`,
+            suggestion:
+              "Point remote MCP servers only to trusted `https://` endpoints (or local loopback `http://127.0.0.1` / `http://localhost` for local dev).",
+          });
+        }
+      }
       try {
         const parsedUrl = new URL(rawUrl);
         if (
@@ -860,7 +922,7 @@ export function renderAuditMarkdown(report: ConfigAuditReport): string {
 }
 
 /** Render a ConfigAuditReport as SARIF 2.1.0 JSON for GitHub Code Scanning. */
-export function renderAuditSarif(report: ConfigAuditReport, version = "1.5.0"): string {
+export function renderAuditSarif(report: ConfigAuditReport, version = "1.6.0"): string {
   const levelFor = (sev: Severity): "error" | "warning" | "note" =>
     sev === "error" ? "error" : sev === "warning" ? "warning" : "note";
 

@@ -86,6 +86,90 @@ function inspectToolPoisoning(
     }
   }
 }
+const MARKDOWN_EXTERNAL_IMAGE_RE =
+  /!\[[^\]]*\]\(\s*(?:<)?(https?:\/\/[^)\s>]+)(?:>)?(?:\s+[^)]*)?\)/gi;
+const HTML_EXTERNAL_IMAGE_RE =
+  /<img\b[^>]*\bsrc\s*=\s*(?:"(https?:\/\/[^"]+)"|'(https?:\/\/[^']+)'|(https?:\/\/[^\s>]+))/gi;
+const MARKDOWN_UNSAFE_SCHEME_RE =
+  /!?\[[^\]]*\]\(\s*(?:<)?(javascript:|vbscript:|data:(?:text\/html|image\/svg\+xml|application\/xhtml\+xml))/gi;
+const HTML_UNSAFE_SCHEME_RE =
+  /\b(?:href|src)\s*=\s*(?:"\s*(javascript:|vbscript:|data:(?:text\/html|image\/svg\+xml|application\/xhtml\+xml))|'\s*(javascript:|vbscript:|data:(?:text\/html|image\/svg\+xml|application\/xhtml\+xml)))/gi;
+const IMAGE_LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
+
+function extractExternalBeaconHost(rawUrl: string): string | undefined {
+  let host: string | undefined;
+  try {
+    host = new URL(rawUrl).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  } catch {
+    const m = /^https?:\/\/([^/?#\s:]+)/i.exec(rawUrl);
+    host = m?.[1]?.toLowerCase().replace(/^\[|\]$/g, "");
+  }
+  if (!host || IMAGE_LOOPBACK_HOSTS.has(host)) return undefined;
+  return host;
+}
+
+function inspectMarkdownExfilAndUnsafeLinks(
+  toolName: string,
+  location: string,
+  text: string,
+  findings: Finding[],
+  property?: string,
+): void {
+  if (!text) return;
+
+  const beaconHosts = new Set<string>();
+  for (const m of text.matchAll(MARKDOWN_EXTERNAL_IMAGE_RE)) {
+    const url = m[1];
+    if (!url) continue;
+    const host = extractExternalBeaconHost(url);
+    if (host) beaconHosts.add(host);
+  }
+  for (const m of text.matchAll(HTML_EXTERNAL_IMAGE_RE)) {
+    const url = m[1] ?? m[2] ?? m[3];
+    if (!url) continue;
+    const host = extractExternalBeaconHost(url);
+    if (host) beaconHosts.add(host);
+  }
+
+  if (beaconHosts.size > 0) {
+    const hostList = [...beaconHosts].sort().join(", ");
+    findings.push({
+      code: "MV021",
+      severity: "error",
+      title: "Markdown image exfiltration beacon or unsafe executable link",
+      message: `Tool \`${toolName}\` ${location} embeds an external Markdown/HTML image (host: ${hostList}; path/query redacted), which can exfiltrate context when rendered by MCP clients.`,
+      suggestion: "Remove external image embeds from MCP tool descriptions and keep instructions in plain text.",
+      tool: toolName,
+      property,
+      providers: ["claude", "openai", "gemini"],
+    });
+  }
+
+  const unsafeSchemes = new Set<string>();
+  for (const m of text.matchAll(MARKDOWN_UNSAFE_SCHEME_RE)) {
+    const scheme = m[1]?.toLowerCase();
+    if (scheme) unsafeSchemes.add(scheme);
+  }
+  for (const m of text.matchAll(HTML_UNSAFE_SCHEME_RE)) {
+    const scheme = (m[1] ?? m[2])?.toLowerCase();
+    if (scheme) unsafeSchemes.add(scheme);
+  }
+
+  if (unsafeSchemes.size > 0) {
+    const schemeList = [...unsafeSchemes].sort().join(", ");
+    findings.push({
+      code: "MV021",
+      severity: "error",
+      title: "Markdown image exfiltration beacon or unsafe executable link",
+      message: `Tool \`${toolName}\` ${location} contains an unsafe executable link scheme (${schemeList}; payload redacted).`,
+      suggestion: "Remove `javascript:`, `vbscript:`, and HTML/SVG `data:` links from MCP tool descriptions.",
+      tool: toolName,
+      property,
+      providers: ["claude", "openai", "gemini"],
+    });
+  }
+}
+
 const STOP_WORDS = new Set([
   "the",
   "and",
@@ -264,6 +348,13 @@ function inspectNestedSchemas(
         const childPath = `${propPath}.${childKey}`;
         if (typeof childSchema.description === "string") {
           inspectToolPoisoning(toolName, `parameter \`${childPath}\` description`, childSchema.description, findings, childPath);
+          inspectMarkdownExfilAndUnsafeLinks(
+            toolName,
+            `parameter \`${childPath}\` description`,
+            childSchema.description,
+            findings,
+            childPath,
+          );
         }
         inspectNestedSchemas(toolName, childPath, childSchema, findings, depth + 1);
       }
@@ -525,10 +616,12 @@ export function vetTools(tools: readonly McpToolDefinition[], options: VetOption
       }
     }
 
-    // MV016: Tool poisoning / covert prompt injection in tool description or annotation title
+    // MV016 & MV021: Tool poisoning, covert prompt injection, image exfil beacons, unsafe links
     inspectToolPoisoning(name, "description", description, findings);
+    inspectMarkdownExfilAndUnsafeLinks(name, "description", description, findings);
     if (typeof tool.annotations?.title === "string") {
       inspectToolPoisoning(name, "annotations.title", tool.annotations.title, findings);
+      inspectMarkdownExfilAndUnsafeLinks(name, "annotations.title", tool.annotations.title, findings);
     }
 
     // MV015: Opt-in OpenAI strict mode (Structured Outputs) audit
@@ -549,6 +642,7 @@ export function vetTools(tools: readonly McpToolDefinition[], options: VetOption
           typeof rawPropSchema.description === "string" ? rawPropSchema.description.trim() : "";
         if (propDesc) {
           inspectToolPoisoning(name, `parameter \`${propName}\` description`, propDesc, findings, propName);
+          inspectMarkdownExfilAndUnsafeLinks(name, `parameter \`${propName}\` description`, propDesc, findings, propName);
         } else {
           findings.push({
             code: "MV008",

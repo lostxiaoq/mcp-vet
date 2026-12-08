@@ -41,7 +41,7 @@ import { renderRuleDetail, renderRulesTable } from "./rules.js";
 import type { VetOptions, VetReport } from "./types.js";
 import { vetTools } from "./vet.js";
 
-const VERSION = "1.5.0";
+const VERSION = "1.6.0";
 
 const CI_WORKFLOW_SNIPPET = `name: MCP Schema Vet
 

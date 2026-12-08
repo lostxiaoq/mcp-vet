@@ -2,6 +2,19 @@
 
 All notable changes to `mcp-vet` are documented in this file.
 
+## [1.6.0] - 2026-12-08
+
+### Added
+- **Markdown/HTML Image Exfiltration Beacon & Unsafe Executable Link Audit (`MV021`, ERROR)**: Scans MCP tool descriptions, `annotations.title`, and top-level/nested parameter descriptions for external Markdown images (`![...](https://...)`) and HTML `<img src="https://...">` embeds (reporting host-only redaction so query strings/paths never leak into CI logs or SARIF), as well as unsafe executable link schemes (`javascript:`, `vbscript:`, `data:text/html`, `data:image/svg+xml`, `data:application/xhtml+xml`), while allowing plain-text documentation URLs, standard links, and local relative images.
+- **Cloud Metadata SSRF & Unsafe Server URL Scheme Audit (`MC009`, ERROR)**: Flags active MCP server URLs targeting cloud instance metadata / IMDS endpoints (`169.254.169.254`, `169.254.170.2`, `metadata.google.internal`, `metadata.goog`, `metadata.azure.internal`, `100.100.100.200`, `fd00:ec2::254`, and IPv4-mapped IPv6 forms like `[::ffff:169.254.169.254]`) or dangerous non-HTTP schemes (`file:`, `javascript:`, `vbscript:`, `data:`, `gopher:`, `dict:`, `ftp:`, `ldap:`, `ldaps:`), with payload/path redaction.
+- Registered `MV021` and `MC009` in `mcp-vet explain` and bumped SARIF 2.1.0 default tool driver versions to `1.6.0`.
+
+## [1.5.0] - 2026-12-08
+
+### Added
+- **Invalid MCP `outputSchema` Audit (`MV020`, ERROR)**: Flags tool `outputSchema` definitions whose root is not literal `type: "object"` or whose `required` keys are non-strings / missing from closed `properties`.
+- **Dangerous Runtime Injection & TLS-Bypass Env-Var Audit (`MC008`, ERROR)**: Flags active MCP server configs setting `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `PYTHONSTARTUP`, `BASH_ENV`, `NODE_OPTIONS` preload/eval flags, or TLS-disabling variables (`NODE_TLS_REJECT_UNAUTHORIZED=0`, `GIT_SSL_NO_VERIFY=true`, etc.) without echoing values.
+
 ## [1.4.0] - 2026-12-08
 
 ### Added

@@ -104,7 +104,7 @@ function sarifLevel(sev: Severity): "error" | "warning" | "note" {
   return "note";
 }
 
-export function renderSarif(report: VetReport, version: string = "0.1.0"): string {
+export function renderSarif(report: VetReport, version: string = "1.6.0"): string {
   const rulesMap = new Map<string, Record<string, unknown>>();
   const results: Record<string, unknown>[] = [];
 
