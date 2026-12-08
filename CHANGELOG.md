@@ -2,6 +2,14 @@
 
 All notable changes to `mcp-vet` are documented in this file.
 
+## [1.4.0] - 2026-12-08
+
+### Added
+- **Deceptive / Contradictory MCP Annotation Audit (`MV019`, ERROR)**: Flags logically contradictory annotations (`readOnlyHint: true` together with `destructiveHint: true`) as well as mutating/destructive tools deceptively labeled `readOnlyHint: true` or destructive/executable tools labeled `destructiveHint: false` (auto-approval bypass vector), while allowing read-only prefixed tools like `list_deleted_items` and `get_execution_logs`.
+- **Sensitive Container Host Socket & Credential Mount Audit (`MC007`, ERROR)**: Detects Docker/Podman `-v` / `--volume` / `--mount` bind-mounts exposing container runtime sockets (`docker.sock`, `podman.sock`, `containerd.sock`) or sensitive host credentials (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.docker`, `.npmrc`/`.pypirc`/`.netrc`, `/etc/shadow`, `/etc/passwd`) in `mcp-vet audit` and SARIF 2.1.0 output.
+- **Harness Boundary-Tag Breakout Detection in `MV016`**: Extends tool/parameter poisoning checks to flag raw `<system-reminder>`, `<user_rules>`, `<system_instruction>`, `<|im_start|>`, `<|im_end|>`, and `[INST]` tokens inside tool descriptions.
+- Registered `MV019` and `MC007` in `mcp-vet explain`.
+
 ## [1.3.0] - 2026-12-07
 
 ### Added

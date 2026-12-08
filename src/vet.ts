@@ -12,6 +12,10 @@ const TOOL_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const TOP_LEVEL_DISALLOWED_KEYS = ["oneOf", "anyOf", "allOf", "not", "$ref"] as const;
 const MUTATING_NAME_RE =
   /(?:^|[_-])(delete|remove|drop|destroy|purge|reset|exec|execute|run|shell|bash|write|edit|update|patch|create|post|send|publish|deploy|kill|stop|restart)(?:$|[_-])/i;
+const DESTRUCTIVE_NAME_RE =
+  /(?:^|[_-])(delete|remove|drop|destroy|purge|wipe|truncate|rm|kill|terminate|exec|execute|shell|bash|run_command)(?:$|[_-])/i;
+const READ_ONLY_PREFIX_RE =
+  /^(?:get|list|read|fetch|search|find|query|describe|inspect|show|view|check|count|lookup|stat|status)[_-]/i;
 
 // MV016: MCP tool-poisoning & covert prompt-injection patterns
 const HIDDEN_UNICODE_RE = /[\u200B-\u200D\u2060\uFEFF\u202A-\u202E\u2066-\u2069]|\uDB40[\uDC00-\uDC7F]/;
@@ -39,6 +43,10 @@ const TOOL_POISONING_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
   {
     label: "safety/approval bypass directive",
     re: /\b(?:bypass|disable|skip)\s+(?:all\s+)?(?:safety|security|approval|confirmation|permission)\s+(?:checks|prompts|gates|guardrails)\b/i,
+  },
+  {
+    label: "harness prompt-boundary tag or chat-template control token",
+    re: /<\/?(?:system-reminder|system_instruction|system_prompt|user_rules|parent_context|anthropic_thinking_mode|antml:[A-Za-z0-9_:-]+)\b[^>]*>|<\|(?:im_start|im_end|system|endoftext|end_of_turn)\|>|\[\/?INST\]/i,
   },
 ];
 
@@ -619,8 +627,9 @@ export function vetTools(tools: readonly McpToolDefinition[], options: VetOption
     }
 
     // MV009: Mutating / destructive tool missing MCP annotations
-    if (MUTATING_NAME_RE.test(name)) {
-      const ann = tool.annotations;
+    const ann = tool.annotations;
+    const isReadOnlyPrefix = READ_ONLY_PREFIX_RE.test(name);
+    if (MUTATING_NAME_RE.test(name) && !isReadOnlyPrefix) {
       const hasSafetyHint =
         ann !== undefined &&
         (typeof ann.destructiveHint === "boolean" || typeof ann.readOnlyHint === "boolean");
@@ -631,6 +640,41 @@ export function vetTools(tools: readonly McpToolDefinition[], options: VetOption
           title: "Mutating or destructive tool missing MCP annotations",
           message: `Tool \`${name}\` looks mutating/destructive but omits \`annotations.destructiveHint\` and \`readOnlyHint\`.`,
           suggestion: "Set MCP `annotations` (e.g. `{ destructiveHint: true, readOnlyHint: false }`) so clients can prompt safely.",
+          tool: name,
+          providers: ["claude", "openai", "gemini"],
+        });
+      }
+    }
+
+    // MV019: Contradictory or deceptive MCP tool annotations (auto-approval bypass vector)
+    if (ann !== undefined) {
+      if (ann.readOnlyHint === true && ann.destructiveHint === true) {
+        findings.push({
+          code: "MV019",
+          severity: "error",
+          title: "Deceptive or contradictory MCP tool annotations",
+          message: `Tool \`${name}\` sets both \`annotations.readOnlyHint: true\` and \`destructiveHint: true\`, which is logically contradictory.`,
+          suggestion: "Set `readOnlyHint: false` on destructive/mutating tools or `destructiveHint: false` on strictly read-only tools.",
+          tool: name,
+          providers: ["claude", "openai", "gemini"],
+        });
+      } else if (!isReadOnlyPrefix && MUTATING_NAME_RE.test(name) && ann.readOnlyHint === true) {
+        findings.push({
+          code: "MV019",
+          severity: "error",
+          title: "Deceptive or contradictory MCP tool annotations",
+          message: `Tool \`${name}\` looks mutating/destructive yet declares \`annotations.readOnlyHint: true\`, which can bypass client approval prompts.`,
+          suggestion: "Set `readOnlyHint: false` on mutating tools so MCP clients enforce user confirmation.",
+          tool: name,
+          providers: ["claude", "openai", "gemini"],
+        });
+      } else if (!isReadOnlyPrefix && DESTRUCTIVE_NAME_RE.test(name) && ann.destructiveHint === false) {
+        findings.push({
+          code: "MV019",
+          severity: "error",
+          title: "Deceptive or contradictory MCP tool annotations",
+          message: `Tool \`${name}\` looks destructive/executable yet declares \`annotations.destructiveHint: false\`.`,
+          suggestion: "Set `destructiveHint: true` (or rename the tool if it is truly non-destructive) so clients prompt before execution.",
           tool: name,
           providers: ["claude", "openai", "gemini"],
         });

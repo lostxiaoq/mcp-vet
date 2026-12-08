@@ -156,6 +156,14 @@ export const RULE_CATALOG: readonly RuleSpec[] = [
     remediation: "Inline `$defs`/`$ref` definitions, replace `patternProperties`/`propertyNames` with explicit `properties`, and flatten schemas deeper than 6 levels.",
   },
   {
+    code: "MV019",
+    defaultSeverity: "error",
+    title: "Deceptive or contradictory MCP tool annotations",
+    summary: "Tool annotations contradict each other (`readOnlyHint: true` with `destructiveHint: true`) or mislabel a mutating/destructive tool as read-only or non-destructive.",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Set `readOnlyHint: false` on mutating tools and `destructiveHint: true` on destructive/executable tools so MCP clients never bypass human approval.",
+  },
+  {
     code: "MC001",
     defaultSeverity: "error",
     title: "Possible plaintext secret in MCP config env or headers",
@@ -202,6 +210,14 @@ export const RULE_CATALOG: readonly RuleSpec[] = [
     summary: "An MCP server passes literal tokens/passwords inside CLI `args` (exposed in `ps`/process lists) or inside HTTP URL userinfo/query parameters.",
     providers: ["claude", "openai", "gemini"],
     remediation: "Move secrets into `env` or `headers` using `${ENV_VAR}` placeholders and rotate any exposed tokens.",
+  },
+  {
+    code: "MC007",
+    defaultSeverity: "error",
+    title: "Sensitive host socket or credential mount in containerized MCP server",
+    summary: "A Docker/Podman MCP server bind-mounts a container socket (`docker.sock`/`podman.sock`) or sensitive host credentials (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `/etc/shadow`).",
+    providers: ["claude", "openai", "gemini"],
+    remediation: "Remove container-socket and host credential mounts; restrict container bind mounts to minimal workspace directories.",
   },
   {
     code: "MVLOCK",

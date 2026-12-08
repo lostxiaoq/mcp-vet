@@ -8,7 +8,7 @@
 
 ![mcp-vet terminal demo](assets/demo.svg)
 
-`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library (`v1.3.0`, Production/Stable) that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), over Streamable HTTP / SSE (`probe-url`), or across an entire **`.mcp.json` / `claude_desktop_config.json` / `.vscode/mcp.json` multi-server config (`audit`, including Docker/Podman image pin & privilege checks, embedded URL/CLI-arg secret checks `MC006`, and SARIF 2.1.0)** — and checks every tool against **Anthropic Claude, OpenAI GPT (including `--strict-openai` Structured Outputs), and Google Gemini** compatibility & security rules (`MV001`–`MV018`, `MC001`–`MC006`, `MVLOCK`), plus breaking-change & token-growth schema diffs (`diff --max-token-delta`), calibrated config generation (`init`), and SHA-256 rug-pull integrity lockfiles (`lock` / `verify --format sarif`).
+`mcp-vet` is a **zero-runtime-dependency** TypeScript CLI and library (`v1.4.0`, Production/Stable) that inspects any Model Context Protocol (MCP) server — offline from a saved `tools/list` JSON snapshot, live via stdio (`probe`), over Streamable HTTP / SSE (`probe-url`), or across an entire **`.mcp.json` / `claude_desktop_config.json` / `.vscode/mcp.json` multi-server config (`audit`, including Docker/Podman image pin, privilege & sensitive socket/credential mount checks `MC007`, embedded URL/CLI-arg secret checks `MC006`, and SARIF 2.1.0)** — and checks every tool against **Anthropic Claude, OpenAI GPT (including `--strict-openai` Structured Outputs), and Google Gemini** compatibility & security rules (`MV001`–`MV019`, `MC001`–`MC007`, `MVLOCK`), plus breaking-change & token-growth schema diffs (`diff --max-token-delta`), calibrated config generation (`init`), and SHA-256 rug-pull integrity lockfiles (`lock` / `verify --format sarif`).
 
 ## Why?
 
@@ -94,7 +94,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: lostxiaoq/mcp-vet@v1.2.0
+- uses: lostxiaoq/mcp-vet@v1.4.0
   with:
     file: examples/sample-tools.json
     max-tools: 25
@@ -103,7 +103,7 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
     fail-on-warning: "false"
 ```
 
-## Diagnostic Rules (`MV001`–`MV018`)
+## Diagnostic Rules (`MV001`–`MV019`, `MC001`–`MC007`, `MVLOCK`)
 
 | Code | Severity | Providers | What it catches |
 |---|---|---|---|
@@ -122,9 +122,12 @@ Persist repository-level defaults in `.mcp-vet.json` (or under the `"mcp-vet"` k
 | `MV013` | Error | Claude, OpenAI, Gemini | Duplicate tool `name` registered more than once in `tools/list` |
 | `MV014` | Error | All / Gemini | Empty `enum`, `enum` value type mismatch, or non-string `enum` (rejected by Gemini) |
 | `MV015` | Error | OpenAI (`--strict-openai`) | Missing `additionalProperties: false`, optional fields absent from `required`, or nested `oneOf` |
-| `MV016` | Error | Claude, OpenAI, Gemini | Suspected MCP tool poisoning (hidden Unicode/BiDi, `<IMPORTANT>`/`<SYSTEM>` tags, stealth or credential-file exfiltration directives) |
+| `MV016` | Error | Claude, OpenAI, Gemini | Suspected MCP tool poisoning (hidden Unicode/BiDi, `<IMPORTANT>`/`<SYSTEM>`/`<system-reminder>`/`<\|im_start\|>` tags, stealth or credential-file exfiltration directives) |
 | `MV017` | Error / Warning | Claude, OpenAI, Gemini | Cross-tool shadowing (overriding/redirecting another tool) or confusable tool name collision (`read_file` vs `read-file`) |
 | `MV018` | Error / Warning | OpenAI, Gemini / All | Unsupported nested `$ref`/`$defs`/`definitions`/`patternProperties`/`propertyNames` keywords or schema nesting deeper than 6 levels |
+| `MV019` | Error | Claude, OpenAI, Gemini | Deceptive or contradictory MCP `annotations` (`readOnlyHint: true` + `destructiveHint: true`, or mutating/destructive tool marked read-only/non-destructive) |
+| `MC001`–`MC007` | Error / Warning | All (`audit`) | Multi-server config audit: plaintext env/header secrets (`MC001`), unpinned runners/images (`MC002`), plaintext HTTP (`MC003`), shell pipes / privileged containers (`MC004`), cross-server collisions (`MC005`), embedded URL/CLI-arg secrets (`MC006`), sensitive container socket/credential mounts (`MC007`) |
+| `MVLOCK` | Error | All (`verify`) | SHA-256 tool lockfile drift / rug-pull detection (`mcp-vet verify --format sarif`) |
 
 ## Library API
 
@@ -148,8 +151,8 @@ npm run build
 
 ## Companion Tools
 
-- **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** — Zero-dependency Python CLI & GitHub Action (`v1.2.0`) that audits hidden startup token overhead, project hooks/permissions, Trojan Source, and mirror drift across `CLAUDE.md`, `AGENTS.md`, Cursor rules, Skills, and MCP configs (`CD001`–`CD015`).
-- **[`skill-vet`](https://github.com/lostxiaoq/skill-vet)** — Zero-dependency Python security scanner, auto-fixer, lockfile verifier, & scaffolder for Agent Skills (`SKILL.md` & bundled scripts), catching hidden Unicode/BiDi Trojan Source, supply-chain shell/script risks, symlink escapes, plaintext secrets, and trigger overlap (`SV001`–`SV012`).
+- **[`context-doctor`](https://github.com/lostxiaoq/context-doctor)** — Zero-dependency Python CLI & GitHub Action (`v1.4.0`) that audits hidden startup token overhead, project hooks/permissions, Trojan Source, prompt-boundary breakout, hidden HTML comment injections, and mirror drift across `CLAUDE.md`, `AGENTS.md`, Cursor rules, Skills, and MCP configs (`CD001`–`CD019`).
+- **[`skill-vet`](https://github.com/lostxiaoq/skill-vet)** — Zero-dependency Python security scanner, auto-fixer, lockfile verifier, & scaffolder (`v1.4.0`) for Agent Skills (`SKILL.md`, `scripts/`, & `references/`), catching Trojan Source, boundary-tag breakout, unpinned runners, compiled binaries, symlink escapes, plaintext secrets, and trigger overlap (`SV001`–`SV017`, `SVLOCK`).
 
 ## License
 

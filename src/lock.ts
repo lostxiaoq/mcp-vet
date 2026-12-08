@@ -256,7 +256,7 @@ const SARIF_SCHEMA =
   "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json";
 
 /** Render lockfile verification drifts as SARIF 2.1.0 (`MVLOCK`) for GitHub Code Scanning. */
-export function renderLockVerifySarif(report: LockVerifyReport, version = "1.3.0"): string {
+export function renderLockVerifySarif(report: LockVerifyReport, version = "1.4.0"): string {
   const rules =
     report.drifts.length > 0
       ? [

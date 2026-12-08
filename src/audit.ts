@@ -316,6 +316,70 @@ function findDangerousContainerFlags(command: string, args: readonly string[]): 
   return undefined;
 }
 
+const SENSITIVE_MOUNT_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
+  { label: "container runtime socket", re: /(?:^|\/)(?:docker|podman|containerd)\.sock$/i },
+  { label: "SSH credentials directory (~/.ssh)", re: /(?:^|\/)\.ssh(?:\/|$)/i },
+  { label: "AWS credentials directory (~/.aws)", re: /(?:^|\/)\.aws(?:\/|$)/i },
+  { label: "GPG keyring directory (~/.gnupg)", re: /(?:^|\/)\.gnupg(?:\/|$)/i },
+  { label: "Kubernetes config (~/.kube)", re: /(?:^|\/)\.kube(?:\/|$)/i },
+  { label: "GitHub CLI config (~/.config/gh)", re: /(?:^|\/)\.config\/gh(?:\/|$)/i },
+  { label: "Docker credentials (~/.docker)", re: /(?:^|\/)\.docker(?:\/|$)/i },
+  { label: "package registry credentials (.npmrc/.pypirc/.netrc)", re: /(?:^|\/)\.(?:npmrc|pypirc|netrc)$/i },
+  { label: "host system auth file (/etc/shadow or /etc/passwd)", re: /^\/etc\/(?:shadow|passwd)$/i },
+];
+
+function extractContainerMountSources(command: string, args: readonly string[]): string[] {
+  const baseCmd = command.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  if (baseCmd !== "docker" && baseCmd !== "podman") return [];
+  const runIdx = args.findIndex((a) => a === "run");
+  if (runIdx === -1) return [];
+  const sources: string[] = [];
+  for (let i = runIdx + 1; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (arg === "--") break;
+    if (arg === "-v" || arg === "--volume") {
+      const spec = args[i + 1] ?? "";
+      i++;
+      const colonIdx = spec.indexOf(":");
+      if (colonIdx > 0) sources.push(spec.slice(0, colonIdx));
+      continue;
+    }
+    if (arg.startsWith("-v=") || arg.startsWith("--volume=")) {
+      const spec = arg.slice(arg.indexOf("=") + 1);
+      const colonIdx = spec.indexOf(":");
+      if (colonIdx > 0) sources.push(spec.slice(0, colonIdx));
+      continue;
+    }
+    if (arg === "--mount" || arg.startsWith("--mount=")) {
+      const spec = arg === "--mount" ? (args[++i] ?? "") : arg.slice("--mount=".length);
+      for (const part of spec.split(",")) {
+        const trimmed = part.trim();
+        if (trimmed.startsWith("source=")) sources.push(trimmed.slice("source=".length));
+        else if (trimmed.startsWith("src=")) sources.push(trimmed.slice("src=".length));
+      }
+      continue;
+    }
+  }
+  return sources;
+}
+
+function findSensitiveContainerMounts(
+  command: string,
+  args: readonly string[],
+): Array<{ source: string; label: string }> {
+  const hits: Array<{ source: string; label: string }> = [];
+  for (const src of extractContainerMountSources(command, args)) {
+    const normalized = src.replace(/\\/g, "/");
+    for (const { label, re } of SENSITIVE_MOUNT_PATTERNS) {
+      if (re.test(normalized)) {
+        hits.push({ source: src, label });
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
 function isDangerousShellInvocation(command: string, args: readonly string[]): boolean {
   const baseCmd = command.split(/[\\/]/).pop()?.toLowerCase() ?? "";
   if (!["sh", "bash", "zsh", "dash", "cmd", "cmd.exe", "powershell", "pwsh"].includes(baseCmd)) {
@@ -459,6 +523,17 @@ export async function auditMcpConfig(
           title: "Privileged or host-escaping container MCP server",
           message: `Server \`${serverName}\` launches a container with dangerous flag \`${dangerousContainer}\`.`,
           suggestion: "Drop privileged/host flags and mount only least-privilege project paths.",
+        });
+      }
+      // MC007: Sensitive host socket or credential mount in containerized MCP server
+      for (const mount of findSensitiveContainerMounts(command, args)) {
+        configFindings.push({
+          code: "MC007",
+          severity: "error",
+          server: serverName,
+          title: "Sensitive host socket or credential mount in containerized MCP server",
+          message: `Server \`${serverName}\` bind-mounts sensitive host path \`${mount.source}\` (${mount.label}) into the container.`,
+          suggestion: "Remove container-socket and host credential directory mounts; expose only scoped project directories or least-privilege tokens.",
         });
       }
       // MC006: Plaintext secrets embedded in CLI args (value always redacted)
@@ -713,7 +788,7 @@ export function renderAuditMarkdown(report: ConfigAuditReport): string {
 }
 
 /** Render a ConfigAuditReport as SARIF 2.1.0 JSON for GitHub Code Scanning. */
-export function renderAuditSarif(report: ConfigAuditReport, version = "1.3.0"): string {
+export function renderAuditSarif(report: ConfigAuditReport, version = "1.4.0"): string {
   const levelFor = (sev: Severity): "error" | "warning" | "note" =>
     sev === "error" ? "error" : sev === "warning" ? "warning" : "note";
 
