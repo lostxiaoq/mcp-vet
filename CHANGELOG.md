@@ -2,6 +2,19 @@
 
 All notable changes to `mcp-vet` are documented in this file.
 
+## [1.3.0] - 2026-12-07
+
+### Added
+- **Embedded URL & CLI Argument Secret Audit (`MC006`, ERROR)**: Detects literal credentials embedded inside HTTP/SSE MCP URLs (userinfo passwords like `https://user:secret@...` or secret query params like `?api_key=...`) and CLI `args` (`--token <secret>`, `--api-key=<secret>`, or provider token prefixes visible in process lists), always redacting secret values while ignoring `${ENV_VAR}` placeholders.
+- **Lockfile Verification SARIF 2.1.0 Export (`mcp-vet verify --format sarif`, `MVLOCK`)**: Emits Code Scanning-ready SARIF 2.1.0 output (`renderLockVerifySarif`) for SHA-256 tool lockfile drifts (rug-pulls, added, or removed tools).
+- **Complete `explain` Rule Catalog (`MC001`–`MC006`, `MVLOCK`)**: Registered all multi-server config audit and lockfile integrity rules in `RULE_CATALOG` so `mcp-vet explain MC001`..`MC006` and `mcp-vet explain MVLOCK` work out of the box.
+
+## [1.2.0] - 2026-12-07
+
+### Added
+- **Docker/Podman MCP Security Audit (`MC002`/`MC004`)**: Flags unpinned container images (`:latest`/`:edge`/`:nightly`/tagless) and privileged or host-escaping container flags (`--privileged`, `--pid=host`, `--network=host`, `-v /:/...`) in `mcp-vet audit`.
+- **Audit SARIF 2.1.0 & Diff Token-Growth Gate**: Added `mcp-vet audit --format sarif` and `mcp-vet diff --max-token-delta <N> --output <FILE>`.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added

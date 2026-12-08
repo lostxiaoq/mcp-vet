@@ -24,6 +24,7 @@ import {
   loadToolsLockfile,
   renderLockVerifyJson,
   renderLockVerifyMarkdown,
+  renderLockVerifySarif,
   renderLockVerifyTerminal,
   verifyToolsLock,
   writeToolsLockfile,
@@ -40,7 +41,7 @@ import { renderRuleDetail, renderRulesTable } from "./rules.js";
 import type { VetOptions, VetReport } from "./types.js";
 import { vetTools } from "./vet.js";
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 
 const CI_WORKFLOW_SNIPPET = `name: MCP Schema Vet
 
@@ -482,7 +483,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         ? renderLockVerifyJson(vreport)
         : parsed.format === "markdown"
           ? renderLockVerifyMarkdown(vreport)
-          : renderLockVerifyTerminal(vreport);
+          : parsed.format === "sarif"
+            ? renderLockVerifySarif(vreport, VERSION)
+            : renderLockVerifyTerminal(vreport);
     if (parsed.output) {
       await writeTextOutput(parsed.output, rendered);
     } else {

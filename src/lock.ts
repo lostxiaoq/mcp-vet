@@ -251,3 +251,63 @@ export function renderLockVerifyMarkdown(report: LockVerifyReport): string {
   }
   return lines.join("\n");
 }
+
+const SARIF_SCHEMA =
+  "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json";
+
+/** Render lockfile verification drifts as SARIF 2.1.0 (`MVLOCK`) for GitHub Code Scanning. */
+export function renderLockVerifySarif(report: LockVerifyReport, version = "1.3.0"): string {
+  const rules =
+    report.drifts.length > 0
+      ? [
+          {
+            id: "MVLOCK",
+            name: "MVLOCK",
+            shortDescription: {
+              text: "MCP tool definition SHA-256 lockfile drift (potential rug-pull)",
+            },
+            help: {
+              text: "Inspect unexpected tool description, schema, or annotation changes before updating the lockfile with `mcp-vet lock`.",
+            },
+            defaultConfiguration: { level: "error" },
+          },
+        ]
+      : [];
+
+  const results = report.drifts.map((d) => ({
+    ruleId: "MVLOCK",
+    level: "error",
+    message: {
+      text: `Tool \`${d.tool}\` (${d.kind}): ${d.detail}`,
+    },
+    locations: [
+      {
+        physicalLocation: {
+          artifactLocation: { uri: report.lockfile },
+        },
+      },
+    ],
+  }));
+
+  return JSON.stringify(
+    {
+      $schema: SARIF_SCHEMA,
+      version: "2.1.0",
+      runs: [
+        {
+          tool: {
+            driver: {
+              name: "mcp-vet (verify)",
+              version,
+              informationUri: "https://github.com/lostxiaoq/mcp-vet",
+              rules,
+            },
+          },
+          results,
+        },
+      ],
+    },
+    null,
+    2,
+  );
+}

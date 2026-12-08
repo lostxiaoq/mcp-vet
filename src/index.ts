@@ -35,6 +35,7 @@ export {
   loadToolsLockfile,
   renderLockVerifyJson,
   renderLockVerifyMarkdown,
+  renderLockVerifySarif,
   renderLockVerifyTerminal,
   verifyToolsLock,
   writeToolsLockfile,

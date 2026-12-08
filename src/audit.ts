@@ -93,6 +93,101 @@ function isLikelyPlaintextSecret(key: string, value: string): boolean {
   return false;
 }
 
+function findEmbeddedArgSecrets(args: readonly string[]): string[] {
+  const hits: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const raw = args[i] ?? "";
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+
+    // --flag=value or -k=value
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx > 0 && trimmed.startsWith("-")) {
+      const flag = trimmed.slice(0, eqIdx).replace(/^-+/, "");
+      const val = trimmed.slice(eqIdx + 1);
+      if (isLikelyPlaintextSecret(flag, val)) {
+        hits.push(`args[${i}] (${trimmed.slice(0, eqIdx)})`);
+      }
+      continue;
+    }
+
+    // --flag value (two-token sensitive flag)
+    if (trimmed.startsWith("-") && i + 1 < args.length) {
+      const flag = trimmed.replace(/^-+/, "");
+      const nextVal = args[i + 1] ?? "";
+      if (nextVal && !nextVal.startsWith("-") && SENSITIVE_KEY_RE.test(flag)) {
+        if (isLikelyPlaintextSecret(flag, nextVal)) {
+          hits.push(`args[${i + 1}] (${trimmed})`);
+        }
+        i++;
+        continue;
+      }
+    }
+
+    // Standalone argument matching a high-confidence provider secret token prefix
+    if (!PLACEHOLDER_RE.test(trimmed) && SECRET_VALUE_PATTERNS.some((re) => re.test(trimmed))) {
+      hits.push(`args[${i}]`);
+    }
+  }
+  return hits;
+}
+
+function sanitizeArgsForDisplay(args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const raw = args[i] ?? "";
+    const trimmed = raw.trim();
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx > 0 && trimmed.startsWith("-")) {
+      const flag = trimmed.slice(0, eqIdx).replace(/^-+/, "");
+      const val = trimmed.slice(eqIdx + 1);
+      if (isLikelyPlaintextSecret(flag, val)) {
+        out.push(`${trimmed.slice(0, eqIdx)}=<REDACTED>`);
+        continue;
+      }
+    }
+    if (trimmed.startsWith("-") && i + 1 < args.length) {
+      const flag = trimmed.replace(/^-+/, "");
+      const nextVal = args[i + 1] ?? "";
+      if (
+        nextVal &&
+        !nextVal.startsWith("-") &&
+        SENSITIVE_KEY_RE.test(flag) &&
+        isLikelyPlaintextSecret(flag, nextVal)
+      ) {
+        out.push(raw, "<REDACTED>");
+        i++;
+        continue;
+      }
+    }
+    if (!PLACEHOLDER_RE.test(trimmed) && SECRET_VALUE_PATTERNS.some((re) => re.test(trimmed))) {
+      out.push("<REDACTED>");
+      continue;
+    }
+    out.push(raw);
+  }
+  return out;
+}
+
+function findEmbeddedUrlSecrets(rawUrl: string): string[] {
+  const hits: string[] = [];
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return hits;
+  }
+  if (parsed.password && !PLACEHOLDER_RE.test(decodeURIComponent(parsed.password))) {
+    hits.push("url (embedded userinfo password)");
+  }
+  for (const [param, val] of parsed.searchParams.entries()) {
+    if (isLikelyPlaintextSecret(param, val)) {
+      hits.push(`url query param \`${param}\``);
+    }
+  }
+  return hits;
+}
+
 function expandEnvPlaceholders(value: string): string {
   return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_m, name: string) => {
     return process.env[name] ?? "";
@@ -298,7 +393,7 @@ export async function auditMcpConfig(
     const target = rawUrl
       ? sanitizeUrlForDisplay(rawUrl)
       : command
-        ? [command, ...args].join(" ")
+        ? [command, ...sanitizeArgsForDisplay(args)].join(" ")
         : "<unspecified>";
 
     // MC001: Plaintext secrets in env / headers (NEVER record secret value)
@@ -366,10 +461,31 @@ export async function auditMcpConfig(
           suggestion: "Drop privileged/host flags and mount only least-privilege project paths.",
         });
       }
+      // MC006: Plaintext secrets embedded in CLI args (value always redacted)
+      for (const loc of findEmbeddedArgSecrets(args)) {
+        configFindings.push({
+          code: "MC006",
+          severity: "error",
+          server: serverName,
+          title: "Plaintext secret embedded in MCP command arguments or URL",
+          message: `Server \`${serverName}\` embeds a literal credential in \`${loc}\` (value redacted).`,
+          suggestion: "Pass credentials via `${ENV_VAR}` in `env` instead of CLI arguments (which are visible in process lists) and rotate the exposed token.",
+        });
+      }
     }
 
-    // MC003: Unencrypted non-loopback http:// URL
+    // MC003: Unencrypted non-loopback http:// URL & MC006: embedded URL secrets
     if (rawUrl) {
+      for (const loc of findEmbeddedUrlSecrets(rawUrl)) {
+        configFindings.push({
+          code: "MC006",
+          severity: "error",
+          server: serverName,
+          title: "Plaintext secret embedded in MCP command arguments or URL",
+          message: `Server \`${serverName}\` embeds a literal credential in ${loc} (value redacted).`,
+          suggestion: "Move API tokens out of MCP URLs into `headers` with `${ENV_VAR}` placeholders and rotate the exposed credential.",
+        });
+      }
       try {
         const parsedUrl = new URL(rawUrl);
         if (
@@ -597,7 +713,7 @@ export function renderAuditMarkdown(report: ConfigAuditReport): string {
 }
 
 /** Render a ConfigAuditReport as SARIF 2.1.0 JSON for GitHub Code Scanning. */
-export function renderAuditSarif(report: ConfigAuditReport, version = "1.2.0"): string {
+export function renderAuditSarif(report: ConfigAuditReport, version = "1.3.0"): string {
   const levelFor = (sev: Severity): "error" | "warning" | "note" =>
     sev === "error" ? "error" : sev === "warning" ? "warning" : "note";
 
